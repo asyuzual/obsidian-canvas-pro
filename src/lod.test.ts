@@ -4,11 +4,12 @@ import {
   GROUP_MIN_FONT_PX,
   GROUP_SCALE,
   MIN_FONT_PX,
-  TIER_RATIO,
+  TITLE_AT_READ_PX,
   cardFontPx,
+  cardLayout,
   cardTitleLayout,
   groupTitleFontPx,
-  tierFloor,
+  readScaleFor,
   visualLength,
   wrapLineCount,
 } from './lod';
@@ -21,26 +22,27 @@ void test('counts CJK as wider than Latin', () => {
   assert.equal(visualLength('第5讲'), 2.55);
 });
 
-void test('splits zoom into tiers', () => {
-  assert.equal(tierFloor(0.25), 0.2);
-  assert.equal(tierFloor(0.2), 0.2);
-  assert.ok(Math.abs(tierFloor(0.19) - 0.2 * TIER_RATIO) < 1e-12);
-  assert.ok(Math.abs(tierFloor(0.2 * TIER_RATIO) - 0.2 * TIER_RATIO) < 1e-12);
+void test('finds the zoom where Obsidian text becomes readable', () => {
+  assert.equal(readScaleFor(16), 0.75);
+  assert.equal(readScaleFor(0), 0.75);
 });
 
-void test('keeps card titles readable on screen at every zoom', () => {
-  for (let s = 0.299; s > 0.02; s *= 0.97) {
+void test('never shrinks card titles as you zoom in', () => {
+  let last = 0;
+  for (let s = 0.02; s < 1; s += 0.01) {
     const f = cardFontPx(s);
-    assert.ok(f >= MIN_FONT_PX - 1e-9, `too small at ${s}: ${f}`);
-    assert.ok(f <= MIN_FONT_PX / TIER_RATIO + 1e-9, `too big at ${s}: ${f}`);
+    assert.ok(f >= last, `smaller at ${s}`);
+    assert.ok(f >= MIN_FONT_PX);
+    last = f;
   }
+  assert.equal(cardFontPx(0.75), TITLE_AT_READ_PX);
 });
 
 void test('titles grow relative to the cards as you zoom out', () => {
   // Font in canvas units = screen px / scale.
-  const near = cardFontPx(0.25) / 0.25;
+  const near = cardFontPx(0.5) / 0.5;
   const mid = cardFontPx(0.15) / 0.15;
-  const far = cardFontPx(0.08) / 0.08;
+  const far = cardFontPx(0.05) / 0.05;
   assert.ok(near < mid && mid < far);
 });
 
@@ -52,7 +54,7 @@ void test('gives cards of different sizes the same title size', () => {
 });
 
 void test('shows a whole lecture title down to about 13% zoom', () => {
-  for (const s of [0.28, 0.2, 0.17, 0.134, 0.13]) {
+  for (const s of [0.6, 0.4, 0.28, 0.2, 0.17, 0.134, 0.13]) {
     const l = cardTitleLayout(LECTURE.w, LECTURE.h, s, LONG_TITLE);
     assert.ok(l && l.fits >= 1, `cut at ${s}: ${JSON.stringify(l)}`);
   }
@@ -64,7 +66,7 @@ void test('reports a crowded title when zoomed far out', () => {
 });
 
 void test('shrinks the font for a card too short for one line', () => {
-  const l = cardTitleLayout(2300, 180, 0.1, '目标');
+  const l = cardTitleLayout(2300, 140, 0.1, '目标');
   assert.ok(l);
   assert.equal(l.lines, 1);
   assert.ok(l.fontPx < cardFontPx(0.1));
@@ -88,15 +90,41 @@ void test('shrinks a title with long Latin words until it fits whole', () => {
   assert.ok(l && l.fits >= 1, JSON.stringify(l));
 });
 
+void test('adds the summary under the title when there is room', () => {
+  const summary =
+    '模型只看得到 context：写清「完成」是什么，把有效经验沉淀成 skill。';
+  const roomy = cardLayout(
+    700,
+    260,
+    0.6,
+    '第 2 讲 · 提示词与上下文工程',
+    summary,
+  );
+  assert.ok(roomy?.summary && roomy.summary.lines >= 2);
+  const tight = cardLayout(
+    700,
+    260,
+    0.15,
+    '第 2 讲 · 提示词与上下文工程',
+    summary,
+  );
+  assert.ok(tight && !tight.summary);
+});
+
+void test('leaves the summary out when the title itself is cut', () => {
+  const l = cardLayout(700, 260, 0.08, LONG_TITLE, 'some summary');
+  assert.ok(l && !l.summary);
+});
+
 void test('makes group titles bigger than card titles', () => {
   assert.equal(groupTitleFontPx(740, 0.15), cardFontPx(0.15) * GROUP_SCALE);
   assert.equal(groupTitleFontPx(100, 0.15), null);
 });
 
 void test('shrinks a group title to the room above it, within limits', () => {
-  const free = groupTitleFontPx(740, 0.15) ?? 0;
-  const tight = groupTitleFontPx(740, 0.15, 20) ?? 0;
-  const none = groupTitleFontPx(740, 0.15, 0) ?? 0;
+  const free = groupTitleFontPx(740, 0.3) ?? 0;
+  const tight = groupTitleFontPx(740, 0.3, 20) ?? 0;
+  const none = groupTitleFontPx(740, 0.3, 0) ?? 0;
   assert.ok(tight < free);
   assert.equal(none, GROUP_MIN_FONT_PX);
 });

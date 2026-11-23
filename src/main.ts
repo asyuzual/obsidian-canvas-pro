@@ -2,10 +2,31 @@ import {Notice, Plugin, TFile, apiVersion} from 'obsidian';
 import type {View} from 'obsidian';
 import {cardsFromCanvas, groupsFromCanvas} from './card';
 import type {CanvasFileData, NoteMeta} from './card';
+import {readScaleFor} from './lod';
 import {OverlayRenderer} from './overlay';
 import {formatProbe} from './probe';
 import type {ProbeFacts} from './probe';
 import {ViewportAdapter} from './viewport';
+
+let cachedBaseFontPx: number | undefined;
+
+/**
+ * The note text size the user set in Obsidian, in px. Measured on a hidden
+ * element, because themes may write `--font-text-size` in other units
+ * (rem, em, calc), which cannot be read off the variable directly.
+ */
+function baseFontPx(): number {
+  if (cachedBaseFontPx === undefined) {
+    const probe = document.createElement('div');
+    probe.style.position = 'absolute';
+    probe.style.visibility = 'hidden';
+    probe.style.fontSize = 'var(--font-text-size)';
+    document.body.appendChild(probe);
+    cachedBaseFontPx = parseFloat(getComputedStyle(probe).fontSize) || 16;
+    probe.remove();
+  }
+  return cachedBaseFontPx;
+}
 
 /** A canvas view as far as we use it: a view showing a file. */
 type CanvasView = View & {file?: TFile | null};
@@ -28,6 +49,8 @@ function collectProbe(view: View): ProbeFacts {
       el.querySelector('.canvas-node-placeholder'),
     ).length,
     groupsInDom: nodeEls.length - cards.length,
+    baseFontPx: baseFontPx(),
+    readScale: readScaleFor(baseFontPx()),
   };
 }
 
@@ -79,7 +102,8 @@ class CanvasController {
   update() {
     const layer = this.adapter.layer();
     const state = this.adapter.read();
-    if (layer && state) this.renderer.render(layer, state);
+    if (!layer || !state) return;
+    this.renderer.render(layer, state, readScaleFor(baseFontPx()));
   }
 
   destroy() {
@@ -101,6 +125,13 @@ export default class CanvasLodPlugin extends Plugin {
     this.app.workspace.onLayoutReady(() => this.syncViews());
     this.registerEvent(
       this.app.workspace.on('layout-change', () => this.syncViews()),
+    );
+    // The text size or theme changed: measure the note text size again.
+    this.registerEvent(
+      this.app.workspace.on('css-change', () => {
+        cachedBaseFontPx = undefined;
+        for (const c of this.controllers.values()) c.update();
+      }),
     );
     this.registerEvent(
       this.app.workspace.on('file-open', () => this.syncViews()),

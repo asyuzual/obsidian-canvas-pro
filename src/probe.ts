@@ -16,6 +16,10 @@ export interface ProbeFacts {
   /** of those, how many show the placeholder instead of content */
   cardsUnloaded: number;
   groupsInDom: number;
+  /** note text size, as the plugin measured it */
+  baseFontPx?: number;
+  /** zoom from which Obsidian shows the cards itself */
+  readScale?: number;
 }
 
 export function formatProbe(f: ProbeFacts): string {
@@ -37,5 +41,10 @@ export function formatProbe(f: ProbeFacts): string {
     `- 判断：${mode}`,
     `- 画布层 transform：${f.layerTransform ?? '没找到 .canvas 元素'}`,
   ];
+  if (f.baseFontPx !== undefined && f.readScale !== undefined) {
+    lines.push(
+      `- 正文字号：${f.baseFontPx}px，缩放到 ${(f.readScale * 100).toFixed(0)}% 以上交给 Obsidian 显示全文`,
+    );
+  }
   return lines.join('\n');
 }

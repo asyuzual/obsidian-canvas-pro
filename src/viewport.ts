@@ -75,6 +75,8 @@ export interface NodeState {
   /** Obsidian is showing a placeholder instead of the content (never true
    * for groups) */
   unloaded: boolean;
+  /** the card is open for editing */
+  editing: boolean;
 }
 
 export interface ViewportState {
@@ -148,6 +150,7 @@ export class ViewportAdapter {
         rect: {...pos, width, height},
         group,
         unloaded: !group && isUnloaded(el),
+        editing: el.classList.contains('is-editing'),
       });
     }
     return {scale, nodes};

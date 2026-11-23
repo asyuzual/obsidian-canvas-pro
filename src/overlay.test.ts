@@ -9,6 +9,7 @@ const node = (x: number, y: number, width: number, height: number) =>
     rect: {x, y, width, height},
     group: false,
     unloaded: true,
+    editing: false,
   }) as NodeState;
 
 void test('measures the gap up to the nearest node above', () => {

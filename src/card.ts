@@ -52,8 +52,9 @@ export interface Card {
   color?: string;
 }
 
-/** Longest summary we keep, in characters. */
-export const SUMMARY_MAX = 80;
+/** Longest summary we keep, in characters. The overlay clamps it to the
+ * lines a card can hold anyway. */
+export const SUMMARY_MAX = 200;
 
 /** Removes Markdown markup, keeping the words a reader would see. */
 export function stripMarkdown(s: string): string {

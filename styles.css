@@ -19,7 +19,7 @@
   color: var(--text-normal);
   font-weight: 600;
   /* Must match LINE_HEIGHT in src/lod.ts. */
-  line-height: 1.2;
+  line-height: 1.15;
   text-align: left;
 }
 
@@ -43,7 +43,7 @@
   z-index: 1;
   display: flex;
   align-items: flex-end;
-  padding-bottom: 0.25em;
+  padding-bottom: 0.3em;
   font-weight: 700;
 }
 
@@ -63,4 +63,18 @@
 .canvas:has(> .canvas-lod-overlay.is-active) .canvas-group-label,
 .canvas:has(> .canvas-lod-overlay.is-active) .canvas-icon-placeholder {
   visibility: hidden;
+}
+
+/* Under a card we draw, Obsidian's own text is too small to read: hide it,
+   keeping the card's background and border. */
+.canvas-node[data-canvas-lod-cover] > .canvas-node-container > .canvas-node-content {
+  visibility: hidden;
+}
+
+/* A card's summary, under its title. */
+.canvas-lod-card > .canvas-lod-summary {
+  font-weight: 400;
+  color: var(--text-muted);
+  /* Must match SUMMARY_LINE_HEIGHT in src/lod.ts. */
+  line-height: 1.35;
 }
