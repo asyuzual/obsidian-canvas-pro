@@ -1,0 +1,6 @@
+node_modules/
+main.js
+test-dist/
+test-vault/
+.DS_Store
+tsconfig.tsbuildinfo

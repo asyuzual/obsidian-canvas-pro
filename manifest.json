@@ -1,0 +1,9 @@
+{
+  "id": "canvas-lod",
+  "name": "Canvas LOD",
+  "version": "0.0.1",
+  "minAppVersion": "1.8.7",
+  "description": "Keep canvas cards readable when zoomed out: titles and summaries stay visible, like Heptabase.",
+  "author": "menomemo",
+  "isDesktopOnly": true
+}

@@ -1,0 +1,35 @@
+/* Our own layer inside the canvas's transformed layer. It takes no space and
+   lets every click through to the canvas below. */
+.canvas-lod-overlay {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+  z-index: 1000000;
+}
+
+/* One title, placed exactly over its card. */
+.canvas-lod-label {
+  position: absolute;
+  left: 0;
+  top: 0;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  overflow: hidden;
+  color: var(--text-normal);
+  font-weight: 600;
+  line-height: 1.25;
+}
+
+/* Wrap long titles; the plugin sets how many lines fit. */
+.canvas-lod-label > span {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
