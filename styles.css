@@ -10,20 +10,17 @@
   z-index: 1000000;
 }
 
-/* One title, placed exactly over its card. */
 .canvas-lod-label {
   position: absolute;
   left: 0;
   top: 0;
   box-sizing: border-box;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  text-align: center;
   overflow: hidden;
   color: var(--text-normal);
   font-weight: 600;
-  line-height: 1.25;
+  /* Must match LINE_HEIGHT in src/lod.ts. */
+  line-height: 1.2;
+  text-align: left;
 }
 
 /* Wrap long titles; the plugin sets how many lines fit. */
@@ -32,4 +29,38 @@
   -webkit-box-orient: vertical;
   overflow: hidden;
   overflow-wrap: anywhere;
+}
+
+/* Card titles sit above group titles where the two overlap. */
+.canvas-lod-card {
+  z-index: 2;
+}
+
+/* A group title: one line on the group's top edge, like a section header.
+   Its height (line-height + bottom padding) must match GROUP_LINE_BOX in
+   src/lod.ts. */
+.canvas-lod-group {
+  z-index: 1;
+  display: flex;
+  align-items: flex-end;
+  padding-bottom: 0.25em;
+  font-weight: 700;
+}
+
+/* The text sits on a patch of canvas background, so it stays readable
+   where it runs over a card or a line above the group. */
+.canvas-lod-group > span {
+  -webkit-line-clamp: 1;
+  max-width: 100%;
+  padding: 0 0.25em;
+  margin-left: -0.25em;
+  border-radius: 0.2em;
+  background-color: var(--canvas-background, var(--background-primary));
+}
+
+/* While our titles are showing, Obsidian's tiny group labels and the
+   placeholder icons in the middle of each card would only add noise. */
+.canvas:has(> .canvas-lod-overlay.is-active) .canvas-group-label,
+.canvas:has(> .canvas-lod-overlay.is-active) .canvas-icon-placeholder {
+  visibility: hidden;
 }

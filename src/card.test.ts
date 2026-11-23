@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import {
   SUMMARY_MAX,
   cardsFromCanvas,
+  groupOfCards,
+  groupsFromCanvas,
   deriveFromText,
   stripMarkdown,
   truncate,
@@ -100,6 +102,61 @@ void test('builds cards from a canvas file', () => {
       ['a', 'Hi', 'there'],
       ['b', 'S · 背景', undefined],
       ['c', 'Front', 'Sum'],
+    ],
+  );
+});
+
+void test('reads labelled groups and skips unlabelled ones', () => {
+  const groups = groupsFromCanvas({
+    nodes: [
+      {
+        id: 'g',
+        type: 'group',
+        x: 0,
+        y: 0,
+        width: 10,
+        height: 10,
+        label: ' ① 要什么 ',
+      },
+      {id: 'h', type: 'group', x: 0, y: 0, width: 10, height: 10},
+      {id: 't', type: 'text', x: 0, y: 0, width: 10, height: 10, text: '# x'},
+    ],
+  });
+  assert.deepEqual(
+    groups.map(g => [g.id, g.label]),
+    [['g', '① 要什么']],
+  );
+});
+
+void test('puts each card in the smallest group around its centre', () => {
+  const rect = (x: number, y: number, width: number, height: number) => ({
+    x,
+    y,
+    width,
+    height,
+  });
+  const card = (id: string, x: number, y: number) => ({
+    id,
+    kind: 'text' as const,
+    rect: rect(x, y, 100, 50),
+    title: id,
+  });
+  const map = groupOfCards(
+    [
+      card('in-both', 20, 20),
+      card('outer-only', 300, 300),
+      card('none', 900, 900),
+    ],
+    [
+      {id: 'outer', rect: rect(0, 0, 500, 500), label: 'Outer'},
+      {id: 'inner', rect: rect(0, 0, 200, 200), label: 'Inner'},
+    ],
+  );
+  assert.deepEqual(
+    [...map],
+    [
+      ['in-both', 'inner'],
+      ['outer-only', 'outer'],
     ],
   );
 });

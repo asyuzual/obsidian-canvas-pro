@@ -17,6 +17,8 @@ export interface CanvasNodeData {
   color?: string;
   text?: string;
   file?: string;
+  /** group nodes only */
+  label?: string;
 }
 
 /** A .canvas file's top-level shape (edges are not needed here). */
@@ -157,4 +159,55 @@ export function cardsFromCanvas(
     }
   }
   return cards;
+}
+
+export interface Group {
+  id: string;
+  rect: Rect;
+  label: string;
+  color?: string;
+}
+
+/** Groups that have a label; unlabelled groups have nothing to show. */
+export function groupsFromCanvas(data: CanvasFileData): Group[] {
+  const groups: Group[] = [];
+  for (const n of data.nodes ?? []) {
+    const label = n.type === 'group' ? n.label?.trim() : undefined;
+    if (!label) continue;
+    groups.push({
+      id: n.id,
+      rect: {x: n.x, y: n.y, width: n.width, height: n.height},
+      label,
+      color: n.color,
+    });
+  }
+  return groups;
+}
+
+/**
+ * The group each card belongs to: the smallest group containing the
+ * card's centre. Cards outside every group are left out.
+ */
+export function groupOfCards(
+  cards: Card[],
+  groups: Group[],
+): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const c of cards) {
+    const cx = c.rect.x + c.rect.width / 2;
+    const cy = c.rect.y + c.rect.height / 2;
+    let best: Group | undefined;
+    for (const g of groups) {
+      const r = g.rect;
+      const inside =
+        cx >= r.x && cx <= r.x + r.width && cy >= r.y && cy <= r.y + r.height;
+      if (inside && (!best || r.width * r.height < area(best.rect))) best = g;
+    }
+    if (best) out.set(c.id, best.id);
+  }
+  return out;
+}
+
+function area(r: Rect): number {
+  return r.width * r.height;
 }

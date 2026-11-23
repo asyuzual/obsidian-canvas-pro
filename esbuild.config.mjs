@@ -4,7 +4,7 @@ const mode = process.argv[2];
 
 if (mode === "test") {
   await esbuild.build({
-    entryPoints: ["src/card.test.ts", "src/probe.test.ts", "src/viewport.test.ts", "src/lod.test.ts", "src/match.test.ts"],
+    entryPoints: ["src/card.test.ts", "src/probe.test.ts", "src/viewport.test.ts", "src/lod.test.ts", "src/match.test.ts", "src/overlay.test.ts"],
     bundle: true,
     platform: "node",
     format: "esm",

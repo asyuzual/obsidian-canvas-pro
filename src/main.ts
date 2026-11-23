@@ -1,6 +1,6 @@
 import {Notice, Plugin, TFile, apiVersion} from 'obsidian';
 import type {View} from 'obsidian';
-import {cardsFromCanvas} from './card';
+import {cardsFromCanvas, groupsFromCanvas} from './card';
 import type {CanvasFileData, NoteMeta} from './card';
 import {OverlayRenderer} from './overlay';
 import {formatProbe} from './probe';
@@ -51,7 +51,7 @@ class CanvasController {
     const file = this.view.file;
     this.filePath = file?.path;
     if (!file) {
-      this.renderer.setCards([]);
+      this.renderer.setData([], []);
       return;
     }
     const {app} = this.plugin;
@@ -69,7 +69,10 @@ class CanvasController {
         summary: typeof fm.summary === 'string' ? fm.summary : undefined,
       };
     };
-    this.renderer.setCards(cardsFromCanvas(data, lookupNote));
+    this.renderer.setData(
+      cardsFromCanvas(data, lookupNote),
+      groupsFromCanvas(data),
+    );
     this.update();
   }
 

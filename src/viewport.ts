@@ -67,17 +67,19 @@ function isUnloaded(node: Element): boolean {
   return !!content && (content.textContent ?? '').trim() === '';
 }
 
-/** A card node on the canvas, as the page shows it right now. */
+/** A node on the canvas, as the page shows it right now. */
 export interface NodeState {
   el: HTMLElement;
   rect: {x: number; y: number; width: number; height: number};
-  /** Obsidian is showing a placeholder instead of the content */
+  group: boolean;
+  /** Obsidian is showing a placeholder instead of the content (never true
+   * for groups) */
   unloaded: boolean;
 }
 
 export interface ViewportState {
   scale: number;
-  /** card nodes currently in the page (only those near the viewport) */
+  /** nodes currently in the page (only those near the viewport) */
   nodes: NodeState[];
 }
 
@@ -136,12 +138,17 @@ export class ViewportAdapter {
     for (const el of Array.from(
       layer.querySelectorAll<HTMLElement>('.canvas-node'),
     )) {
-      if (el.classList.contains('canvas-node-group')) continue;
+      const group = el.classList.contains('canvas-node-group');
       const pos = parseTranslate(el.style.transform);
       const width = parseFloat(el.style.width);
       const height = parseFloat(el.style.height);
       if (!pos || !Number.isFinite(width) || !Number.isFinite(height)) continue;
-      nodes.push({el, rect: {...pos, width, height}, unloaded: isUnloaded(el)});
+      nodes.push({
+        el,
+        rect: {...pos, width, height},
+        group,
+        unloaded: !group && isUnloaded(el),
+      });
     }
     return {scale, nodes};
   }
