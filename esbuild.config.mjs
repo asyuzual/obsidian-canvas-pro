@@ -21,8 +21,9 @@ if (mode === "test") {
     logLevel: "info",
   });
 } else {
-  const release = mode === "release";
-  const prod = release || mode === "production";
+  const release = mode === "production";
+  const personal = mode === "personal";
+  const prod = release || personal;
   const ctx = await esbuild.context({
     entryPoints: ["src/main.ts"],
     bundle: true,
@@ -33,14 +34,16 @@ if (mode === "test") {
     sourcemap: prod ? false : "inline",
     treeShaking: true,
     define: { BILINGUAL_RELEASE: String(release) },
-    outfile: release ? "dist/main.js" : "main.js",
+    outfile: personal ? "dist/personal/main.js" : "main.js",
   });
   if (prod) {
     await ctx.rebuild();
     await ctx.dispose();
-    if (release) {
-      await mkdir("dist", { recursive: true });
-      for (const file of ["manifest.json", "styles.css"]) await copyFile(file, "dist/" + file);
+    const directory = personal ? "dist/personal" : "dist";
+    await mkdir(directory, { recursive: true });
+    if (release) await copyFile("main.js", "dist/main.js");
+    for (const file of ["manifest.json", "styles.css"]) {
+      await copyFile(file, directory + "/" + file);
     }
   } else {
     await ctx.watch();

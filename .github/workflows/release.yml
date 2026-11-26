@@ -25,7 +25,7 @@ jobs:
       - run: npm ci
       - run: npm run lint
       - run: npm test
-      - run: npm run build:release
+      - run: npm run build
 
       - name: Check tag matches manifest version
         run: test "$(node -p "require('./manifest.json').version")" = "$GITHUB_REF_NAME"
@@ -33,9 +33,9 @@ jobs:
       - uses: actions/attest-build-provenance@v2
         with:
           subject-path: |
-            dist/main.js
-            dist/styles.css
-            dist/manifest.json
+            main.js
+            styles.css
+            manifest.json
 
       - name: Publish release
         env:
@@ -43,4 +43,4 @@ jobs:
         # checkout turns the annotated tag into a plain one; fetch it again so --notes-from-tag gets the notes.
         run: |
           git fetch --force origin "refs/tags/$GITHUB_REF_NAME:refs/tags/$GITHUB_REF_NAME"
-          gh release create "$GITHUB_REF_NAME" dist/main.js dist/manifest.json dist/styles.css --title "$GITHUB_REF_NAME" --notes-from-tag
+          gh release create "$GITHUB_REF_NAME" main.js manifest.json styles.css --title "$GITHUB_REF_NAME" --notes-from-tag

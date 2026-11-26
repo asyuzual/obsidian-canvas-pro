@@ -39,11 +39,13 @@ The release follows your Obsidian language. Chinese interfaces use Chinese label
 
 Requires Obsidian **1.8.7 or later on desktop**, plus Node.js and npm to build the plugin.
 
-1. From the project directory, run `npm ci`, then `npm run build:release`.
+1. From the project directory, run `npm ci`, then `npm run build`.
 2. In your vault, create the folder `.obsidian/plugins/canvas-lod/` and from the generated `dist/` folder copy `main.js`, `manifest.json`, and `styles.css` into it.
 3. Restart Obsidian and enable **Canvas in Flow** under **Settings → Community plugins**.
 
 ## Development
+
+`npm run build` produces the bilingual release. For the original command labels, run `npm run build:personal` and use the three plugin files in `dist/personal/`.
 
 Run `npm run dev` to rebuild on save, `npm test` to run the tests, and `npm run lint` to check formatting and style. When reporting a zoom issue, run **Probe the open canvas** from the command palette to copy the current zoom and visible card details.
 

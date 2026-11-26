@@ -1,12 +1,13 @@
 {
   "name": "canvas-lod",
-  "version": "0.0.2",
+  "version": "0.0.3",
   "description": "Keep canvas cards readable when zoomed out.",
   "main": "main.js",
   "scripts": {
     "dev": "node esbuild.config.mjs",
     "build": "tsc && node esbuild.config.mjs production",
-    "build:release": "tsc && node esbuild.config.mjs release",
+    "build:release": "npm run build",
+    "build:personal": "tsc && node esbuild.config.mjs personal",
     "test": "node esbuild.config.mjs test && node --test test-dist/*.test.mjs",
     "lint": "gts lint",
     "fix": "gts fix"
