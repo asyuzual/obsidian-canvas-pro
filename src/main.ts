@@ -22,11 +22,7 @@ let cachedBaseFontPx: number | undefined;
  */
 function baseFontPx(): number {
   if (cachedBaseFontPx === undefined) {
-    const probe = document.createElement('div');
-    probe.style.position = 'absolute';
-    probe.style.visibility = 'hidden';
-    probe.style.fontSize = 'var(--font-text-size)';
-    document.body.appendChild(probe);
+    const probe = document.body.createDiv({cls: 'canvas-lod-font-probe'});
     cachedBaseFontPx = parseFloat(getComputedStyle(probe).fontSize) || 16;
     probe.remove();
   }

@@ -20,10 +20,7 @@ interface EditorState {
 function syncEditorTypography(preview: HTMLElement, root: HTMLElement) {
   const win = preview.ownerDocument.defaultView!;
   root.style.setProperty(FONT, win.getComputedStyle(preview).fontSize);
-  const ruler = preview.ownerDocument.createElement('span');
-  ruler.style.cssText =
-    'display:none;padding-top:var(--p-spacing);padding-bottom:var(--heading-spacing)';
-  preview.appendChild(ruler);
+  const ruler = preview.createSpan({cls: 'canvas-lod-spacing-probe'});
   const style = win.getComputedStyle(ruler);
   root.style.setProperty(PARAGRAPH_GAP, style.paddingTop);
   root.style.setProperty(HEADING_GAP, style.paddingBottom);

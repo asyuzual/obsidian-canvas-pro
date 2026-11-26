@@ -1,3 +1,16 @@
+/* Measure the theme's text size on the body and its spacing inside the card. */
+body > .canvas-lod-font-probe {
+  position: absolute;
+  visibility: hidden;
+  font-size: var(--font-text-size);
+}
+
+.canvas-lod-spacing-probe {
+  display: none;
+  padding-top: var(--p-spacing);
+  padding-bottom: var(--heading-spacing);
+}
+
 /* The native editor lives in a separate document. Use the preview's
    resolved font size there, including with a custom Obsidian text size. */
 html.canvas-lod-sized .markdown-source-view.mod-inside-iframe {
