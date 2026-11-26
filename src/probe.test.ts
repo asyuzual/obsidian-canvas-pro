@@ -16,12 +16,7 @@ void test('reports placeholder mode when every card is unloaded', () => {
   assert.match(s, /判断：占位块/);
 });
 
-void test('reports where cards are handed over to Obsidian', () => {
-  const s = formatProbe({
-    ...base,
-    cardsUnloaded: 0,
-    baseFontPx: 16,
-    readScale: 0.75,
-  });
-  assert.match(s, /正文字号：16px，缩放到 75% 以上交给 Obsidian/);
+void test('reports proportional zoom when native content is retained', () => {
+  const s = formatProbe({...base, cardsUnloaded: 0, proportional: true});
+  assert.match(s, /整张卡片按比例缩放/);
 });

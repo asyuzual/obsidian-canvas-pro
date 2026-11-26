@@ -1,80 +1,287 @@
-/* Our own layer inside the canvas's transformed layer. It takes no space and
-   lets every click through to the canvas below. */
-.canvas-lod-overlay {
-  position: absolute;
-  left: 0;
-  top: 0;
-  width: 0;
-  height: 0;
-  pointer-events: none;
-  z-index: 1000000;
+/* The native editor lives in a separate document. Use the preview's
+   resolved font size there, including with a custom Obsidian text size. */
+html.canvas-lod-sized .markdown-source-view.mod-inside-iframe {
+  font-size: var(--canvas-lod-reading-size, calc(var(--font-preferred-size) * 1.125));
 }
 
-.canvas-lod-label {
-  position: absolute;
-  left: 0;
-  top: 0;
-  box-sizing: border-box;
-  overflow: hidden;
+/* Reading mode collapses paragraph margins. Live Preview uses editable
+   blank lines for the same gaps. Keep their native line boxes and caret. */
+html.canvas-lod-sized .mod-inside-iframe.is-live-preview .cm-content {
+  > .cm-line.HyperMD-header:first-child {
+    padding-top: 0;
+  }
+
+  > .HyperMD-header + .cm-line:not([class*="HyperMD-"]):not(:has(> br:only-child)) {
+    padding-top: var(--canvas-lod-p-gap, var(--p-spacing));
+  }
+
+  > .cm-line + .cm-line:not([class*="HyperMD-"]):has(> br:only-child):has(+ .cm-line) {
+    line-height: max(1px, var(--canvas-lod-p-gap, var(--p-spacing)));
+  }
+
+  > .HyperMD-header + .HyperMD-header {
+    padding-top: var(--canvas-lod-p-gap, var(--p-spacing));
+  }
+
+  > .HyperMD-list-line,
+  > .cm-line:not([class*="HyperMD-"]):not(:has(> br:only-child)) {
+    & + .HyperMD-header {
+      padding-top: var(--canvas-lod-heading-gap, var(--heading-spacing));
+    }
+
+    & + .cm-line:not([class*="HyperMD-"]):has(> br:only-child) + .HyperMD-header {
+      padding-top: max(0px, calc(var(--canvas-lod-heading-gap, var(--heading-spacing)) - var(--canvas-lod-p-gap, var(--p-spacing))));
+    }
+  }
+}
+
+/* Keep the list marker and CodeMirror's caret buffers on the formula's row. */
+html.canvas-lod-sized .mod-inside-iframe.is-live-preview .cm-content {
+  > .HyperMD-list-line > .math-block.cm-embed-block {
+    display: inline-block;
+    inline-size: calc(100% - 1px);
+    vertical-align: top;
+    padding-block: .7em;
+  }
+
+  > .HyperMD-list-line > .math-block.cm-embed-block,
+  > .math-block.cm-embed-block {
+    > mjx-container[display="true"] {
+      padding: .3em 2px;
+      /* Match reading view's line box and baseline inside the editor iframe. */
+      &::before { content: "\200B"; }
+    }
+  }
+}
+
+/* A standalone formula replaces source lines. Give the paragraph gap to
+   either the adjacent blank line or the widget itself. */
+html.canvas-lod-sized .mod-inside-iframe.is-live-preview .cm-content {
+  > .math-block.cm-embed-block {
+    --canvas-lod-math-gap: .7em;
+
+    /* Delimiters on their own lines start the TeX source with a newline. */
+    &:has(mjx-math[data-latex^="\a "]) {
+      --canvas-lod-math-gap: max(.7em, var(--canvas-lod-p-gap, var(--p-spacing)));
+    }
+
+    &:has(+ .cm-line:not([class*="HyperMD-"])):not(:has(+ .cm-line > br:only-child)) {
+      padding-block-end: var(--canvas-lod-math-gap);
+    }
+  }
+
+  > .cm-line:not([class*="HyperMD-"]):not(:has(> br:only-child)) + .math-block.cm-embed-block {
+    padding-block-start: var(--canvas-lod-math-gap);
+  }
+
+  > .cm-line:has(> br:only-child):has(+ .math-block.cm-embed-block),
+  > .math-block.cm-embed-block + .cm-line:has(> br:only-child) {
+    line-height: max(.7em, var(--canvas-lod-p-gap, var(--p-spacing)));
+  }
+}
+
+/* Give ordinary Markdown highlights a solid backing on dark canvas cards. */
+.theme-dark .canvas-lod-proportional .markdown-rendered mark:is(:not([data-highlight]), [data-highlight=""]),
+html.canvas-lod-sized .theme-dark .mod-inside-iframe :is(.cm-highlight, .cm-formatting-highlight):not([class*="cm-highlight-"]):not(.obsidian-search-match-highlight) {
+  --text-normal: #272310;
+  background-color: #ece833;
   color: var(--text-normal);
-  font-weight: 600;
-  /* Must match LINE_HEIGHT in src/lod.ts. */
-  line-height: 1.15;
-  text-align: left;
 }
 
-/* Wrap long titles; the plugin sets how many lines fit. */
-.canvas-lod-label > span {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-  overflow-wrap: anywhere;
+/* Let the canvas transform scale text and labels together. The host normally
+   rescales these labels separately after zooming stops. */
+.canvas-lod-proportional > .canvas-node > .canvas-group-label,
+.canvas-lod-proportional > .canvas-node > .canvas-node-label,
+.canvas-lod-proportional .canvas-path-label {
+  --zoom-multiplier: 1;
+  transition: none;
 }
 
-/* Card titles sit above group titles where the two overlap. */
-.canvas-lod-card {
-  z-index: 2;
+/* Only the visible shaft and tip use the live multiplier. The transparent
+   interaction path retains Canvas's larger hit area and hover styling. */
+.canvas-lod-steady-edges > .canvas-edges path.canvas-display-path,
+.canvas-lod-steady-edges > .canvas-edges polygon.canvas-path-end {
+  --zoom-multiplier: var(--canvas-lod-edge-multiplier, 1);
 }
 
-/* A group title: one line on the group's top edge, like a section header.
-   Its height (line-height + bottom padding) must match GROUP_LINE_BOX in
-   src/lod.ts. */
-.canvas-lod-group {
+.canvas-lod-steady-edges > .canvas-edges path.canvas-display-path {
+  transition: none;
+}
+/* Use the rendered text column for Live Preview's editable list markers.
+   Obsidian measures these same markers to indent soft-wrapped lines. */
+html.canvas-lod-sized .mod-inside-iframe.is-live-preview .cm-content {
+  > .HyperMD-list-line > .cm-formatting-list:is(.cm-formatting-list-ul, .cm-formatting-list-ol) {
+    display: inline-block;
+    box-sizing: border-box;
+    min-inline-size: 3ch;
+    padding-inline-start: 0;
+    text-align: end;
+  }
+
+  > .HyperMD-list-line > .cm-formatting-list-ul .list-bullet {
+    justify-content: center;
+    inline-size: 0;
+    /* The following Markdown space supplies the last quarter em. */
+    margin-inline-end: .55em;
+  }
+
+  > .HyperMD-task-line > .task-list-label {
+    display: inline-block;
+    min-inline-size: calc(3ch - .25em);
+    margin-inline-start: 0;
+    text-align: end;
+  }
+
+  > .HyperMD-task-line > .task-list-label .task-list-item-checkbox {
+    margin-inline-start: 0;
+  }
+
+  > .HyperMD-header + .HyperMD-list-line,
+  > .cm-line:not([class*="HyperMD-"]):not(:has(> br:only-child)) + .HyperMD-list-line {
+    padding-block-start: calc(var(--canvas-lod-p-gap, var(--p-spacing)) + var(--list-spacing));
+  }
+
+  > .HyperMD-list-line-nobullet:has(> .cm-hmd-list-indent:only-child > .cm-indent-spacing:only-child):has(+ .cm-line:not([class*="HyperMD-"])) {
+    line-height: max(1px, var(--canvas-lod-p-gap, var(--p-spacing)));
+    padding-block: 0;
+  }
+}
+
+/* In the editor each source list item owns its row spacing and each nested
+   level uses the same indent, including a bullet inside a numbered item. */
+.canvas-lod-proportional > .canvas-node > .canvas-node-container > .canvas-node-content.markdown-embed > .markdown-embed-content > .markdown-preview-view {
+  font-size: calc(var(--font-preferred-size) * 1.125);
+
+  :is(ol, ul) :is(ol, ul) > li {
+    margin-inline-start: var(--list-indent);
+  }
+
+  li:has(> :is(ol, ul)) {
+    padding-block-end: 0;
+  }
+
+  li > :is(ol, ul) {
+    padding-block-start: var(--list-spacing);
+  }
+}
+/* The editor iframe mounts a task later than the reading view is hidden.
+   Paint the reading view in place for that interval. The iframe stays in
+   the normal layout and receives all pointer and keyboard input. */
+.canvas-lod-proportional > .canvas-node.is-editing > .canvas-node-container > .canvas-node-content.markdown-embed > .markdown-embed-content.canvas-lod-awaiting-editor {
+  position: absolute;
+  inset: 0;
+  display: block !important;
+  pointer-events: none;
   z-index: 1;
+}
+
+/* A soft break in a list paragraph resumes at the parent's text column.
+   The editor keeps the original source whitespace and its cursor positions. */
+html.canvas-lod-sized .mod-inside-iframe.is-live-preview .cm-content {
+  > .cm-line:not([class*="HyperMD-"]):has(> .cm-hmd-list-indent) {
+    --canvas-lod-list-column: calc(3ch + var(--canvas-lod-parent-level) * var(--list-indent));
+    padding-inline-start: var(--canvas-lod-list-column) !important;
+    text-indent: calc(-1 * var(--canvas-lod-list-column)) !important;
+  }
+
+  > .cm-line:not([class*="HyperMD-"]):has(> .cm-hmd-list-indent) > .cm-hmd-list-indent {
+    inline-size: var(--canvas-lod-list-column);
+    overflow: clip;
+    text-indent: 0;
+  }
+
+  > .HyperMD-list-line:has(+ .cm-line:not([class*="HyperMD-"]) > .cm-hmd-list-indent) {
+    padding-block-end: 0;
+  }
+
+  > .cm-line:not([class*="HyperMD-"]):has(> .cm-hmd-list-indent):not(:has(+ .cm-line:not([class*="HyperMD-"]) > .cm-hmd-list-indent)) {
+    padding-block-end: var(--list-spacing);
+  }
+
+  > :is(.HyperMD-list-line, .cm-line:not([class*="HyperMD-"]):has(> .cm-hmd-list-indent)) + .cm-line:not([class*="HyperMD-"]):has(> .cm-indent:only-child):has(+ .HyperMD-list-line:not(.HyperMD-list-line-1)) {
+    line-height: 1px;
+
+    & + .HyperMD-list-line {
+      padding-block-start: max(0px, calc(var(--list-spacing) - 1px));
+    }
+  }
+}
+
+.canvas-lod-drawing-panel {
+  position: absolute;
+  z-index: 12;
   display: flex;
-  align-items: flex-end;
-  padding-bottom: 0.3em;
-  font-weight: 700;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--interactive-accent);
+  border-radius: var(--radius-m);
+  background: var(--background-primary);
+  box-shadow: var(--shadow-s);
 }
 
-/* The text sits on a patch of canvas background, so it stays readable
-   where it runs over a card or a line above the group. */
-.canvas-lod-group > span {
-  -webkit-line-clamp: 1;
-  max-width: 100%;
-  padding: 0 0.25em;
-  margin-left: -0.25em;
-  border-radius: 0.2em;
-  background-color: var(--canvas-background, var(--background-primary));
-}
-
-/* While our titles are showing, Obsidian's tiny group labels and the
-   placeholder icons in the middle of each card would only add noise. */
-.canvas:has(> .canvas-lod-overlay.is-active) .canvas-group-label,
-.canvas:has(> .canvas-lod-overlay.is-active) .canvas-icon-placeholder {
-  visibility: hidden;
-}
-
-/* Under a card we draw, Obsidian's own text is too small to read: hide it,
-   keeping the card's background and border. */
-.canvas-node[data-canvas-lod-cover] > .canvas-node-container > .canvas-node-content {
-  visibility: hidden;
-}
-
-/* A card's summary, under its title. */
-.canvas-lod-card > .canvas-lod-summary {
-  font-weight: 400;
+.canvas-lod-drawing-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--size-4-2);
+  padding: var(--size-4-1) var(--size-4-2);
+  font-size: var(--font-ui-small);
   color: var(--text-muted);
-  /* Must match SUMMARY_LINE_HEIGHT in src/lod.ts. */
-  line-height: 1.35;
+}
+
+.canvas-lod-drawing-host {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+.canvas-lod-drawing-split {
+  position: relative;
+  height: 100%;
+  width: 100%;
+}
+.canvas-lod-drawing-split .workspace-tab-header-container,
+.canvas-lod-drawing-split .view-header {
+  display: none;
+}
+
+.canvas-lod-proportional > .canvas-lod-ink-world,
+.canvas-node-container > .canvas-lod-ink-card {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  fill: none;
+  stroke: var(--color-red, #df5156);
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  pointer-events: none;
+}
+
+.canvas-lod-proportional > .canvas-lod-ink-world {
+  overflow: visible;
+}
+
+.canvas-node-container > .canvas-lod-ink-card {
+  overflow: hidden;
+  z-index: var(--layer-cover);
+}
+
+.canvas-lod-inking,
+.canvas-lod-inking .canvas-node,
+.canvas-lod-inking .canvas-node-content-blocker {
+  cursor: crosshair;
+}
+
+.canvas-lod-inking .canvas-node :is(iframe, object, embed) {
+  pointer-events: none;
+}
+
+.canvas-card-menu .canvas-lod-ink-eraser[hidden] {
+  display: none;
+}
+
+.canvas-card-menu :is(.canvas-lod-ink-pen, .canvas-lod-ink-eraser)[aria-pressed="true"] {
+  color: var(--text-on-accent);
+  background-color: var(--interactive-accent);
 }

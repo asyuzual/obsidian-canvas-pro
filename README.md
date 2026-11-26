@@ -1,26 +1,50 @@
-# Canvas LOD (working name)
+# Canvas in Flow
 
-Keeps Obsidian canvas cards readable when zoomed out: titles (and later summaries) stay visible, like Heptabase.
+Read, edit, and draw on the same Obsidian canvas. Zoom out to see how your cards fit together, then zoom back in and pick up the sentence you were writing. You can draw right on the text, and your marks follow the words as you edit.
 
-Status: scaffolding. The only command so far is **Probe the open canvas**, which copies a report about the canvas internals to the clipboard. Design doc: https://claude.ai/artifact/3AQHRp54meei1rLtxcbVGr
+| The board at 21% zoom | The selected card up close |
+| --- | --- |
+| ![Connected lecture notes with the middle card selected](docs/screenshots/board-overview.png) | ![The selected card enlarged for reading, with its original paragraphs and an incoming arrow](docs/screenshots/card-close-up.png) |
 
-## Develop
+## Try it on one card
 
-```sh
-npm install
-npm run dev     # rebuilds main.js on save
-npm run lint    # Google TypeScript style (gts)
-npm run fix     # auto-format
-npm test
-npm run build
-```
+1. Open a canvas and type **the first draft** on a text card.
+2. Click the pen on the Canvas toolbar, underline **first draft**, then press Esc to put the pen away.
+3. Edit the phrase to read **first rough draft**. The underline stretches to include *rough*. Make the card narrow enough to wrap the phrase and the underline splits across the two lines.
 
-To try it in Obsidian, link this folder into a test vault:
+Circles follow text the same way. You can also sketch in a card margin or on the canvas between cards. A sketch on a card travels with it. A sketch in the space between cards stays where you drew it. These strokes are saved in the canvas file. To remove one, use the eraser. Canvas undo brings it back.
 
-```sh
-ln -s ~/Developer/canvas-lod <vault>/.obsidian/plugins/canvas-lod
-```
+| After inserting a character inside a circle | After narrowing the card |
+| --- | --- |
+| ![A red pen circle around the edited phrase in the first paragraph](docs/screenshots/circle-edit.png) | ![The circle splits around the same phrase where it wraps onto a second line](docs/screenshots/circle-wrap.png) |
 
-## Release
+## Read across cards
 
-Same as Better Folder Notes: bump `version` in `manifest.json` and `package.json`, add it to `versions.json`, then push a matching annotated tag (`git tag -a 0.0.2 -m "notes"`). GitHub Actions lints, tests, builds, attests and publishes the release.
+Zoom out and each card keeps its layout, including headings, lists, links, and images. Short notes and long notes use the same body size at the same zoom. Double-click into a card to edit at that size.
+
+When the whole board fits on screen but the text is too small, open the command palette and run **Zoom to a readable text size**. It zooms the view around its center, keeping the spacing between cards.
+
+## Add an Excalidraw drawing
+
+The pen works on its own. For diagrams you want to edit as shapes, enable the Excalidraw community plugin and click the shapes button on the Canvas toolbar.
+
+- **Inside a card:** Select a text card or Markdown file card first. When you click **Done**, the drawing is embedded at the end of its text.
+- **On the canvas:** Clear the selection first. Saving creates a separate drawing card in the center of your view.
+
+Select the card and click the shapes button again to keep drawing.
+
+The release follows your Obsidian language. Chinese interfaces use Chinese labels, and other languages use English.
+
+## Install from source
+
+Requires Obsidian **1.8.7 or later on desktop**, plus Node.js and npm to build the plugin.
+
+1. From the project directory, run `npm ci`, then `npm run build:release`.
+2. In your vault, create the folder `.obsidian/plugins/canvas-lod/` and from the generated `dist/` folder copy `main.js`, `manifest.json`, and `styles.css` into it.
+3. Restart Obsidian and enable **Canvas in Flow** under **Settings → Community plugins**.
+
+## Development
+
+Run `npm run dev` to rebuild on save, `npm test` to run the tests, and `npm run lint` to check formatting and style. When reporting a zoom issue, run **Probe the open canvas** from the command palette to copy the current zoom and visible card details.
+
+To publish a release, update the version in `manifest.json` and `package.json`, add the version and its minimum Obsidian version to `versions.json`, then push a matching annotated Git tag. The release workflow tests, builds, and publishes the plugin.

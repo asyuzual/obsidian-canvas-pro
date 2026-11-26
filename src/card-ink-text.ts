@@ -1,0 +1,155 @@
+import {cardPreview} from './native-zoom';
+import {CardTextLayout} from './text-anchor';
+import type {Point} from './text-anchor';
+
+/** Text ranges live in the preview document or the editor iframe. Both are
+ * mapped into the scrolling SVG group's card-local coordinate system. */
+export class CardInkText {
+  private readonly win: Window;
+  private readonly outer: MutationObserver;
+  private readonly inner: MutationObserver;
+  private readonly resize: ResizeObserver;
+  private frame: HTMLIFrameElement | null = null;
+  private doc: Document | null = null;
+  private root: HTMLElement | null = null;
+  private scroller: Element | null = null;
+  private pending = 0;
+
+  constructor(
+    private readonly node: HTMLElement,
+    private readonly group: SVGGElement,
+    private readonly changed: () => void,
+  ) {
+    const win = node.ownerDocument.defaultView!;
+    this.win = win;
+    this.outer = new win.MutationObserver(records => {
+      if (records.some(r => !this.group.ownerSVGElement?.contains(r.target)))
+        this.schedule();
+    });
+    this.outer.observe(node, {
+      subtree: true,
+      childList: true,
+      characterData: true,
+      attributes: true,
+      attributeFilter: ['class'],
+    });
+    this.inner = new win.MutationObserver(records => {
+      if (
+        !this.root?.isConnected ||
+        records.some(r => this.root?.contains(r.target))
+      )
+        this.schedule();
+    });
+    this.resize = new win.ResizeObserver(() => this.schedule());
+    this.resize.observe(node);
+    node.addEventListener('scroll', this.syncScroll, true);
+    node.addEventListener('load', this.schedule, true);
+    node.ownerDocument.fonts.addEventListener('loadingdone', this.schedule);
+    this.sync();
+  }
+
+  get reading() {
+    return !this.node.classList.contains('is-editing') && !!this.root;
+  }
+
+  private readonly schedule = () => {
+    if (!this.pending)
+      this.pending = this.win.requestAnimationFrame(() => {
+        this.pending = 0;
+        this.sync();
+        this.changed();
+      });
+  };
+
+  private readonly syncScroll = () => {
+    const transform =
+      'translate(' +
+      -(this.scroller?.scrollLeft ?? 0) +
+      ',' +
+      -(this.scroller?.scrollTop ?? 0) +
+      ')';
+    if (this.group.getAttribute('transform') !== transform)
+      this.group.setAttribute('transform', transform);
+  };
+
+  private sync() {
+    const editing = this.node.classList.contains('is-editing');
+    this.frame = editing
+      ? this.node.querySelector<HTMLIFrameElement>(
+          ':scope > .canvas-node-container > .canvas-node-content.markdown-embed > .markdown-embed-content > iframe.embed-iframe.is-controlled',
+        )
+      : null;
+    const doc = this.frame?.contentDocument ?? null;
+    if (this.doc !== doc) {
+      this.inner.disconnect();
+      this.doc?.removeEventListener('scroll', this.syncScroll, true);
+      this.doc?.fonts.removeEventListener('loadingdone', this.schedule);
+      this.doc = doc;
+      doc?.addEventListener('scroll', this.syncScroll, true);
+      doc?.fonts.addEventListener('loadingdone', this.schedule);
+      if (doc)
+        this.inner.observe(doc, {
+          subtree: true,
+          childList: true,
+          characterData: true,
+          attributes: true,
+          attributeFilter: ['class', 'style'],
+        });
+    }
+    const preview = editing ? null : cardPreview(this.node);
+    const root = editing
+      ? (doc?.querySelector<HTMLElement>('.cm-content') ?? null)
+      : (preview?.querySelector<HTMLElement>('.markdown-preview-sizer') ??
+        preview);
+    if (root !== this.root) {
+      if (this.root) this.resize.unobserve(this.root);
+      this.root = root;
+      if (root) this.resize.observe(root);
+    }
+    this.scroller = editing
+      ? (doc?.querySelector('.cm-scroller') ?? null)
+      : preview;
+    this.syncScroll();
+  }
+
+  layout(): CardTextLayout | undefined {
+    this.sync();
+    const matrix = this.group.getScreenCTM();
+    if (
+      !this.root ||
+      !matrix?.a ||
+      !matrix.d ||
+      !this.root.getClientRects().length
+    )
+      return;
+    const inverse = matrix.inverse();
+    const frame = this.frame?.getBoundingClientRect();
+    const toLocal = (x: number, y: number): Point => {
+      // The editor's client rects omit the outer Canvas camera transform.
+      if (frame) {
+        x = frame.left + x * matrix.a;
+        y = frame.top + y * matrix.d;
+      }
+      return [
+        inverse.a * x + inverse.c * y + inverse.e,
+        inverse.b * x + inverse.d * y + inverse.f,
+      ];
+    };
+    return new CardTextLayout(this.root, toLocal);
+  }
+
+  destroy() {
+    this.win.cancelAnimationFrame(this.pending);
+    this.outer.disconnect();
+    this.inner.disconnect();
+    this.resize.disconnect();
+    this.node.removeEventListener('scroll', this.syncScroll, true);
+    this.node.removeEventListener('load', this.schedule, true);
+    this.node.ownerDocument.fonts.removeEventListener(
+      'loadingdone',
+      this.schedule,
+    );
+    this.doc?.removeEventListener('scroll', this.syncScroll, true);
+    this.doc?.fonts.removeEventListener('loadingdone', this.schedule);
+  }
+}
