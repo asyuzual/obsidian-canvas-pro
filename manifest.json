@@ -1,7 +1,7 @@
 {
   "id": "canvas-lod",
   "name": "Canvas in Flow",
-  "version": "0.0.4",
+  "version": "0.0.5",
   "minAppVersion": "1.8.7",
   "description": "Keep original card layouts visible when zooming out on a canvas.",
   "author": "menomemo",

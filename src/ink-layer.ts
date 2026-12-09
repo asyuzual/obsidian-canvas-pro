@@ -230,6 +230,7 @@ export class InkLayer {
   private readonly world: Surface;
   private readonly cards = new Map<string, CardSurface>();
   private readonly groups = new Map<Anchor, InkStroke[]>();
+  private marked = new WeakMap<Node, string>();
   private readonly observer: MutationObserver;
   private live: {
     stroke: InkStroke;
@@ -247,14 +248,16 @@ export class InkLayer {
     // return to the layer, without rebuilding the world's other paths.
     this.observer = new layer.ownerDocument.defaultView!.MutationObserver(
       records => {
-        if (
-          records.some(r =>
-            [...Array.from(r.addedNodes), ...Array.from(r.removedNodes)].some(
-              n => (n as Element).classList?.contains('canvas-node'),
-            ),
-          )
-        )
-          this.syncCards();
+        const changed = new Set<string>();
+        for (const record of records) {
+          for (const list of [record.removedNodes, record.addedNodes]) {
+            list.forEach(node => {
+              const id = this.marked.get(node);
+              if (id !== undefined) changed.add(id);
+            });
+          }
+        }
+        for (const id of changed) this.syncCard(id);
       },
     );
     this.observer.observe(layer, {childList: true});
@@ -273,6 +276,12 @@ export class InkLayer {
         node.classList.contains('canvas-node-group')
       )
         continue;
+      const marked = this.marked.get(node);
+      if (
+        marked !== undefined &&
+        this.canvas.nodes.get(marked)?.nodeEl === node
+      )
+        return marked;
       for (const [id, model] of this.canvas.nodes)
         if (model.nodeEl === node) return id;
     }
@@ -282,11 +291,12 @@ export class InkLayer {
   private surface(id: Anchor): Surface | undefined {
     if (id === undefined) return this.world;
     const node = this.canvas.nodes.get(id)?.nodeEl;
-    const parent = node?.querySelector<HTMLElement>(
-      ':scope > .canvas-node-container',
-    );
+    const parent =
+      node?.parentElement === this.canvas.canvasEl
+        ? node.querySelector<HTMLElement>(':scope > .canvas-node-container')
+        : null;
     const existing = this.cards.get(id);
-    if (node?.parentElement === this.canvas.canvasEl && parent) {
+    if (node && parent) {
       if (existing?.svg.parentElement === parent && existing.node === node)
         return existing;
       existing?.destroy();
@@ -321,19 +331,33 @@ export class InkLayer {
       if (!items) this.groups.set(stroke.nodeId, (items = []));
       items.push(stroke);
     }
+    this.marked = new WeakMap();
     this.world.show(this.groups.get(undefined) ?? []);
-    this.syncCards();
+    for (const id of this.cards.keys())
+      if (!this.groups.has(id)) this.syncCard(id);
+    for (const id of this.groups.keys())
+      if (id !== undefined) this.syncCard(id);
   }
 
-  private syncCards() {
-    for (const [id, surface] of this.cards) {
-      if (!this.groups.has(id) && this.live?.stroke.nodeId !== id) {
-        surface.destroy();
-        this.cards.delete(id);
-      }
+  update(id: Anchor, strokes: InkStroke[]) {
+    if (strokes.length) this.groups.set(id, strokes);
+    else this.groups.delete(id);
+    if (id === undefined) this.world.show(strokes);
+    else this.syncCard(id);
+  }
+
+  private syncCard(id: string) {
+    const strokes = this.groups.get(id);
+    const node = this.canvas.nodes.get(id)?.nodeEl;
+    if (strokes && node) {
+      this.marked.set(node, id);
+      this.surface(id)?.show(strokes);
+      return;
     }
-    for (const [id, strokes] of this.groups) {
-      if (id !== undefined) this.surface(id)?.show(strokes);
+    if (node) this.marked.delete(node);
+    if (this.live?.stroke.nodeId !== id) {
+      this.cards.get(id)?.destroy();
+      this.cards.delete(id);
     }
   }
 

@@ -43,7 +43,22 @@ function fixture(t: TestContext, data: Data = {}, file: object = {}) {
     requestSave() {
       saves++;
     },
-    clear() {},
+    addNode({id}) {
+      let card: Data = {id};
+      nodes.set(id, {
+        getData: () => card,
+        setData(value) {
+          card = value;
+        },
+      });
+    },
+    removeNode({id}) {
+      nodes.delete(id);
+    },
+    clear() {
+      nodes.clear();
+      this.data = {};
+    },
     importData() {},
     applyHistory() {},
   };
@@ -51,6 +66,114 @@ function fixture(t: TestContext, data: Data = {}, file: object = {}) {
   t.after(() => store.destroy());
   return {canvas, nodes, store, saves: () => saves};
 }
+
+function changes(store: InkStore) {
+  const batches: Array<ReadonlySet<string | undefined> | null> = [];
+  store.subscribe(dirty => batches.push(dirty && new Set(dirty)));
+  return batches;
+}
+
+void test('ordinary saves skip all 5,000 cards and a stroke reads only its owner', async t => {
+  const {canvas, store, nodes} = fixture(t);
+  const reads = new Set<string>();
+  for (let i = 0; i < 5000; i++) {
+    const id = String(i);
+    let data: Data = {id};
+    nodes.set(id, {
+      getData() {
+        reads.add(id);
+        return data;
+      },
+      setData(value) {
+        data = value;
+      },
+    });
+  }
+  // An existing history entry avoids the host's initial board snapshot.
+  canvas.history.data.push({});
+  const batches = changes(store);
+  for (let i = 0; i < 3; i++) {
+    canvas.requestSave();
+    await Promise.resolve();
+  }
+  assert.equal(batches.length, 0);
+  assert.equal(reads.size, 0);
+  const mark = {...stroke, nodeId: '4999'};
+  assert.ok(store.add(mark));
+  await Promise.resolve();
+  assert.deepEqual(batches, [new Set(['4999'])]);
+  assert.deepEqual(store.strokesFor('4999'), [mark]);
+  assert.deepEqual(reads, new Set(['4999']));
+});
+
+void test('coalesces imported owners and clears deleted card ink', async t => {
+  const {canvas, store, nodes} = fixture(t);
+  const batches = changes(store);
+  canvas.addNode!({id: 'a'});
+  nodes
+    .get('a')!
+    .setData({id: 'a', canvasLodInk: {version: 1, strokes: [stroke]}});
+  canvas.importData({nodes: [{id: 'a'}, {id: 'b'}]}, false);
+  canvas.importData({nodes: [{id: 'b'}, {id: 'c'}]}, false);
+  canvas.requestSave();
+  await Promise.resolve();
+  assert.deepEqual(batches, [new Set(['a', 'b', 'c'])]);
+  assert.deepEqual(store.strokesFor('a'), [{...stroke, nodeId: 'a'}]);
+  canvas.removeNode!({id: 'a'});
+  await Promise.resolve();
+  assert.deepEqual(batches[1], new Set(['a']));
+  assert.deepEqual(store.strokesFor('a'), []);
+});
+
+void test('full imports and clear override pending and later partial changes', async t => {
+  const {canvas, store} = fixture(t);
+  const batches = changes(store);
+  const world: InkStroke[][] = [];
+  store.subscribe(() => world.push(store.strokesFor(undefined)));
+  canvas.addNode!({id: 'old'});
+  canvas.importData({nodes: []}, true);
+  // Canvas assigns top-level data after importData returns during undo.
+  canvas.data = {canvasLodInk: {version: 1, strokes: [stroke]}};
+  canvas.addNode!({id: 'new'});
+  await Promise.resolve();
+  canvas.removeNode!({id: 'new'});
+  canvas.clear();
+  canvas.addNode!({id: 'next'});
+  await Promise.resolve();
+  assert.deepEqual(batches, [null, null]);
+  assert.deepEqual(world, [[stroke], []]);
+});
+
+void test('notifies only matching panes of world and card ink changes', async t => {
+  const file = {};
+  const a = fixture(t, {}, file);
+  const b = fixture(t, {}, file);
+  const other = changes(fixture(t).store);
+  for (const pane of [a, b]) pane.canvas.addNode!({id: 'note'});
+  await Promise.resolve();
+  const first = changes(a.store);
+  const second = changes(b.store);
+  const mark = {...stroke, nodeId: 'note'};
+  assert.ok(a.store.add(mark));
+  await Promise.resolve();
+  assert.deepEqual(b.store.strokesFor('note'), [mark]);
+  assert.ok(b.store.add(stroke));
+  await Promise.resolve();
+  assert.deepEqual(a.store.strokesFor(undefined), [stroke]);
+  for (const batches of [first, second])
+    assert.deepEqual(batches, [new Set(['note']), new Set([undefined])]);
+  assert.deepEqual(other, []);
+});
+
+void test('destroy cancels pending work and stops watching the board', async t => {
+  const {canvas, store} = fixture(t);
+  const batches = changes(store);
+  canvas.importData({nodes: [{id: 'pending'}]}, false);
+  store.destroy();
+  canvas.clear();
+  await Promise.resolve();
+  assert.deepEqual(batches, []);
+});
 
 void test('preserves a newer ink schema without requesting a save', t => {
   const data = {canvasLodInk: {version: 2, strokes: [stroke]}};

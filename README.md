@@ -24,7 +24,11 @@ Zoom out and each card keeps its layout, including headings, lists, links, and i
 
 When the whole board fits on screen but the text is too small, open the command palette and run **Zoom to a readable text size**. It zooms the view around its center, keeping the spacing between cards.
 
-**[New in 0.0.4](https://github.com/menomemo/obsidian-canvas-in-flow/releases/tag/0.0.4) · Copy and duplicate cards**
+**[New in 0.0.5](https://github.com/menomemo/obsidian-canvas-in-flow/releases/tag/0.0.5) · Working with large canvases**
+
+When you move or resize a card, Canvas in Flow no longer scans the whole board for ink on each save. If you duplicate three cards, the plugin checks just those three copies for annotations.
+
+**Copy and duplicate cards**
 
 To try a different layout without moving the originals, press Esc to stop drawing or editing text, then select your cards.
 

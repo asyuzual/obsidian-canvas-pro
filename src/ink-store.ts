@@ -38,6 +38,8 @@ export interface InkCanvas {
   importData(...args: unknown[]): unknown;
   applyHistory(...args: unknown[]): unknown;
   clear(): void;
+  addNode?(node: {id: string}): void;
+  removeNode?(node: {id: string}): void;
 }
 
 export function supportsInkStore(value: unknown): value is InkCanvas {
@@ -182,28 +184,47 @@ function bindHistory(
   }
 }
 
-/** Obsidian sets the top-level data immediately after importData (including
- * for native undo/redo). Run listeners in a microtask once that finishes. */
+// undefined owns board ink. A null batch replaces the entire drawing.
+type Owner = string | undefined;
+type Listener = (owners: ReadonlySet<Owner> | null) => void;
+
 export class InkStore {
-  private readonly listeners = new Set<() => void>();
+  private readonly listeners = new Set<Listener>();
   private readonly restore: Array<() => void> = [];
-  private pending = false;
+  private pending: Set<Owner> | null | undefined;
+  private replacing = false;
 
   constructor(private readonly canvas: InkCanvas) {
-    stores.add(this);
-    for (const key of ['importData', 'requestSave', 'clear'] as const) {
+    // Saving already serializes the board in Obsidian. Moving, resizing or
+    // editing ordinary cards does not change ink. Track actual changes instead.
+    for (const key of [
+      'importData',
+      'clear',
+      'addNode',
+      'removeNode',
+    ] as const) {
       const original = Object.getOwnPropertyDescriptor(canvas, key);
       const previous = canvas[key];
+      if (typeof previous !== 'function') continue;
+      if (original ? !original.configurable : !Object.isExtensible(canvas))
+        continue;
       const wrapped = (...args: unknown[]) => {
-        const result = Reflect.apply(previous, canvas, args) as unknown;
-        if (this.listeners.size && !this.pending) {
-          this.pending = true;
-          queueMicrotask(() => {
-            this.pending = false;
-            for (const listener of this.listeners) listener();
-          });
+        const outer = this.replacing;
+        const reset =
+          key === 'clear' || (key === 'importData' && args[1] !== false);
+        this.replacing = outer || reset;
+        try {
+          const result = Reflect.apply(previous, canvas, args) as unknown;
+          if (!outer) {
+            if (reset) this.invalidate(null);
+            else if (key === 'importData') this.imported(args[0]);
+            else if (isRecord(args[0]) && typeof args[0].id === 'string')
+              this.invalidate(args[0].id);
+          }
+          return result;
+        } finally {
+          this.replacing = outer;
         }
-        return result;
       };
       Object.defineProperty(canvas, key, {
         configurable: true,
@@ -216,6 +237,43 @@ export class InkStore {
         else Reflect.deleteProperty(canvas, key);
       });
     }
+    stores.add(this);
+  }
+
+  private imported(data: unknown) {
+    // An additive import can update an existing ID without calling addNode.
+    if (!isRecord(data) || !Array.isArray(data.nodes))
+      return this.invalidate(null);
+    for (const node of data.nodes) {
+      if (!isRecord(node) || typeof node.id !== 'string')
+        return this.invalidate(null);
+      this.invalidate(node.id);
+    }
+  }
+
+  // Canvas assigns board data after importData and sets card data after
+  // addNode. Read the final state once, even for nested mutations and undo.
+  private invalidate(id: Owner | null) {
+    if (!this.listeners.size || this.pending === null) return;
+    if (this.pending === undefined) {
+      this.pending = new Set();
+      queueMicrotask(() => {
+        const batch = this.pending;
+        this.pending = undefined;
+        if (batch !== undefined)
+          for (const listener of this.listeners) listener(batch);
+      });
+    }
+    if (id === null) this.pending = null;
+    else this.pending.add(id);
+  }
+
+  strokesFor(nodeId: Owner): InkStroke[] {
+    if (nodeId === undefined) return [...read(this.canvas.data)];
+    const node = this.canvas.nodes.get(nodeId);
+    return node
+      ? read(node.getData()).map(stroke => ({...stroke, nodeId}))
+      : [];
   }
 
   strokes(): InkStroke[] {
@@ -227,7 +285,7 @@ export class InkStore {
     return strokes;
   }
 
-  subscribe(listener: () => void) {
+  subscribe(listener: Listener) {
     this.listeners.add(listener);
     return () => {
       this.listeners.delete(listener);
@@ -264,7 +322,6 @@ export class InkStore {
     const current = node.getData();
     const next = withLegacyAnchors(current, anchors);
     if (!next) return;
-    const changed: InkStore[] = [];
     for (const peer of peers) {
       const board = peer.canvas;
       const owner = board.nodes.get(nodeId);
@@ -277,11 +334,9 @@ export class InkStore {
       owner.setData(data);
       board.data = board.getData();
       board.history.replace!(board.data);
-      changed.push(peer);
+      peer.invalidate(nodeId);
     }
     c.requestSave(false);
-    for (const peer of changed)
-      if (peer !== this) for (const notify of peer.listeners) notify();
   }
 
   private write(stroke: InkStroke, adding: boolean) {
@@ -295,6 +350,7 @@ export class InkStore {
     if (!c.history.data.length) c.pushHistory(c.getData());
     if (node) node.setData(next);
     else c.data = next;
+    this.invalidate(stroke.nodeId);
     return true;
   }
 
@@ -316,13 +372,13 @@ export class InkStore {
         continue;
       peer.canvas.data = peer.canvas.getData();
       peer.canvas.pushHistory(peer.canvas.data);
-      for (const listener of peer.listeners) listener();
     }
     return true;
   }
 
   destroy() {
     for (const restore of this.restore) restore();
+    this.pending = undefined;
     this.listeners.clear();
     stores.delete(this);
   }

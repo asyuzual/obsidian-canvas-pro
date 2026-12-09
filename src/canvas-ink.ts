@@ -50,9 +50,12 @@ export class CanvasInk {
     this.layer = new InkLayer(canvas, (id, anchors) =>
       this.store.bindLegacy(id, anchors),
     );
-    const render = () => this.layer.show(this.store.strokes());
-    this.unsubscribe = this.store.subscribe(render);
-    render();
+    const renderAll = () => this.layer.show(this.store.strokes());
+    this.unsubscribe = this.store.subscribe(owners => {
+      if (owners === null) return renderAll();
+      for (const id of owners) this.layer.update(id, this.store.strokesFor(id));
+    });
+    renderAll();
     this.events = new win.AbortController();
 
     this.pen = this.button(
