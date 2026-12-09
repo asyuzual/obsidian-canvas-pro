@@ -254,3 +254,27 @@ void test('updates ink in panes of the same file while preserving their unrelate
   assert.equal(peer.saves(), 1);
   assert.equal(other.saves(), 0);
 });
+
+void test('erasing ink on a duplicate preserves the original card and undo snapshot', t => {
+  const {store, nodes, canvas} = fixture(t);
+  const canvasLodInk = {version: 1, strokes: [{...stroke, textAnchor}]};
+  for (const id of ['original', 'copy']) {
+    let card: Data = {id, custom: 'keep', canvasLodInk};
+    nodes.set(id, {
+      getData: () => card,
+      setData(data) {
+        card = data;
+      },
+    });
+  }
+  const before = structuredClone([...nodes.values()].map(n => n.getData()));
+  const copy = store.strokes().find(s => s.nodeId === 'copy');
+  assert.ok(copy);
+  assert.equal(store.remove(copy), true);
+  assert.deepEqual(store.strokes(), [
+    {...stroke, textAnchor, nodeId: 'original'},
+  ]);
+  assert.deepEqual(nodes.get('original')!.getData(), before[0]);
+  assert.deepEqual(nodes.get('copy')!.getData(), {id: 'copy', custom: 'keep'});
+  assert.deepEqual(canvas.history.data, [{nodes: before}]);
+});

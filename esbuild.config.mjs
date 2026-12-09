@@ -6,6 +6,7 @@ const mode = process.argv[2];
 if (mode === "test") {
   await esbuild.build({
     entryPoints: [
+      "src/card-actions.test.ts",
       "src/probe.test.ts",
       "src/viewport.test.ts",
       "src/native-zoom.test.ts",

@@ -24,6 +24,18 @@ Zoom out and each card keeps its layout, including headings, lists, links, and i
 
 When the whole board fits on screen but the text is too small, open the command palette and run **Zoom to a readable text size**. It zooms the view around its center, keeping the spacing between cards.
 
+**[New in 0.0.4](https://github.com/menomemo/obsidian-canvas-in-flow/releases/tag/0.0.4) · Copy and duplicate cards**
+
+To try a different layout without moving the originals, press Esc to stop drawing or editing text, then select your cards.
+
+- **On the same canvas**, right-click your selection and choose **Duplicate**. The copies stay selected so you can drag them together.
+- **To copy to another canvas**, right-click a card and choose **Copy card**. For several cards or a whole group, run **Copy selected cards** from the command palette.
+- **To paste**, open the destination canvas in the same vault, click an empty spot, and press **⌘V** on Mac or **Ctrl+V** on Windows or Linux.
+
+Card annotations and connections between selected cards come along. Ink on the canvas stays put. File cards and embedded drawings still point to the original files.
+
+You can assign hotkeys to **Copy selected cards** and **Duplicate selected cards** in **Settings → Hotkeys**.
+
 ## Add an Excalidraw drawing
 
 The pen works on its own. For diagrams you want to edit as shapes, enable the Excalidraw community plugin and click the shapes button on the Canvas toolbar.

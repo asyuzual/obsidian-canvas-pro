@@ -1,6 +1,7 @@
 import {label, setReleaseLanguage} from './language';
 import {Notice, Plugin, apiVersion, getLanguage} from 'obsidian';
 import type {FileView, View} from 'obsidian';
+import {registerCardActions} from './card-menu';
 import {CanvasInk, supportsInk} from './canvas-ink';
 import {CanvasDrawings, supportsDrawing} from './canvas-drawing';
 import {installEdgeDisplay} from './edge-display';
@@ -72,6 +73,7 @@ export default class CanvasLodPlugin extends Plugin {
 
   onload() {
     if (BILINGUAL_RELEASE) setReleaseLanguage(getLanguage());
+    registerCardActions(this);
     this.addCommand({
       id: 'toggle-ink',
       name: label('自由批注：在文字或画布上圈画', 'Draw on text or canvas'),
