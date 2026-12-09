@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import type {TestContext} from 'node:test';
 import assert from 'node:assert/strict';
-import {InkStore} from './ink-store';
+import {InkStore, supportsInkStore} from './ink-store';
 import type {InkCanvas, InkStroke} from './ink-store';
 import type {TextAnchor} from './text-anchor';
 
@@ -60,7 +60,6 @@ function fixture(t: TestContext, data: Data = {}, file: object = {}) {
       this.data = {};
     },
     importData() {},
-    applyHistory() {},
   };
   const store = new InkStore(canvas);
   t.after(() => store.destroy());
@@ -400,4 +399,62 @@ void test('erasing ink on a duplicate preserves the original card and undo snaps
   assert.deepEqual(nodes.get('original')!.getData(), before[0]);
   assert.deepEqual(nodes.get('copy')!.getData(), {id: 'copy', custom: 'keep'});
   assert.deepEqual(canvas.history.data, [{nodes: before}]);
+});
+
+void test('ink requires both replacement hooks and restores the first on a partial failure', t => {
+  const {canvas, store, saves} = fixture(t);
+  store.destroy();
+  const original = Object.getOwnPropertyDescriptor(canvas, 'importData');
+  Object.defineProperty(canvas, 'clear', {configurable: false});
+  assert.equal(supportsInkStore(canvas), false);
+  assert.throws(() => new InkStore(canvas), /cannot watch clear/);
+  assert.deepEqual(
+    Object.getOwnPropertyDescriptor(canvas, 'importData'),
+    original,
+  );
+  assert.equal(saves(), 0);
+});
+
+void test('ink works without optional node, legacy history and unused host methods', async t => {
+  const {canvas, store, saves} = fixture(t);
+  store.destroy();
+  delete canvas.addNode;
+  delete canvas.removeNode;
+  delete canvas.history.replace;
+  assert.ok(supportsInkStore(canvas));
+  const ink = new InkStore(canvas);
+  t.after(() => ink.destroy());
+  const batches = changes(ink);
+  assert.ok(ink.add(stroke));
+  canvas.importData({nodes: [{id: 'card'}]}, false);
+  await Promise.resolve();
+  assert.deepEqual(batches, [new Set([undefined, 'card'])]);
+  assert.equal(saves(), 1);
+});
+
+void test('unloading ink leaves newer hooks intact and restores inherited methods', t => {
+  const {canvas, store} = fixture(t);
+  store.destroy();
+  const fromPrototype = Object.create(canvas) as InkCanvas;
+  const ink = new InkStore(fromPrototype);
+  const external = () => undefined;
+  fromPrototype.clear = external;
+  assert.notEqual(fromPrototype.importData, canvas.importData);
+  ink.destroy();
+  ink.destroy();
+  assert.equal(fromPrototype.clear, external);
+  assert.equal(Object.hasOwnProperty.call(fromPrototype, 'importData'), false);
+});
+
+void test('unwritable cards do not prevent drawing on the board or get edited', t => {
+  const {nodes, store, saves} = fixture(t);
+  const card = {id: 'card', canvasLodInk: {version: 1, strokes: [stroke]}};
+  const node = {getData: () => card, setData: () => undefined};
+  Reflect.deleteProperty(node, 'setData');
+  nodes.set('card', node);
+  assert.deepEqual(store.strokesFor('card'), [{...stroke, nodeId: 'card'}]);
+  assert.equal(store.remove({...stroke, nodeId: 'card'}), false);
+  assert.equal(saves(), 0);
+  assert.equal(store.add(stroke), true);
+  assert.equal(saves(), 1);
 });

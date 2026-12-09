@@ -1,8 +1,13 @@
 import {Notice} from 'obsidian';
 import type {EventRef, Menu, Plugin} from 'obsidian';
 import {label} from './language';
-import {canUseCards, copyCards, duplicateCards} from './card-actions';
-import type {CardCanvas} from './card-actions';
+import {attempt} from './lifecycle';
+import {
+  canCopyCards,
+  canDuplicateCards,
+  copyCards,
+  duplicateCards,
+} from './card-actions';
 
 declare module 'obsidian' {
   interface Workspace {
@@ -19,14 +24,28 @@ declare module 'obsidian' {
 
 export function registerCardActions(plugin: Plugin) {
   const workspace = plugin.app.workspace;
-  const copy = label('复制卡片', 'Copy card');
-  const duplicate = label('创建副本', 'Duplicate');
-  function run(canvas: CardCanvas, action: typeof copyCards) {
-    try {
-      if (action(canvas)) return;
-    } catch (error) {
-      console.error('[canvas-lod] Card action failed', error);
-    }
+  const actions = [
+    {
+      id: 'copy-cards',
+      name: label('复制选中卡片', 'Copy selected cards'),
+      title: label('复制卡片', 'Copy card'),
+      icon: 'copy',
+      available: canCopyCards,
+      run: copyCards,
+    },
+    {
+      id: 'duplicate-cards',
+      name: label('为选中卡片创建副本', 'Duplicate selected cards'),
+      title: label('创建副本', 'Duplicate'),
+      icon: 'files',
+      available: canDuplicateCards,
+      run: duplicateCards,
+    },
+  ] as const;
+  type Action = (typeof actions)[number];
+
+  function run(canvas: unknown, action: Action) {
+    if (attempt(action.id, () => action.run(canvas))) return;
     new Notice(
       label(
         '卡片操作未完成，请检查选区和画布锁定状态。',
@@ -36,62 +55,62 @@ export function registerCardActions(plugin: Plugin) {
   }
 
   function addItems(menu: Menu, canvas: unknown, single: boolean) {
-    if (!canUseCards(canvas)) return;
-    const selection = [...canvas.selection];
-    const apply = (action: typeof copyCards) => {
-      if (
-        canvas.selection.size === selection.length &&
-        selection.every(n => canvas.selection.has(n))
-      )
-        run(canvas, action);
-    };
-    // Desktop Canvas already provides Copy for a multi-selection.
-    if (single)
-      menu.addItem(item =>
-        item
-          .setSection('canvas')
-          .setTitle(copy)
-          .setIcon('copy')
-          .onClick(() => apply(copyCards)),
+    for (const action of actions) {
+      // Desktop Canvas already provides Copy for a multi-selection.
+      if (!single && action.id === 'copy-cards') continue;
+      if (!action.available(canvas)) continue;
+      const selection = [...canvas.selection];
+      attempt(action.id, () =>
+        menu.addItem(item => {
+          item.setSection?.(single ? 'canvas' : 'clipboard');
+          item
+            .setTitle(action.title)
+            .setIcon(action.icon)
+            .onClick(() => {
+              attempt(action.id, () => {
+                if (
+                  canvas.selection.size === selection.length &&
+                  selection.every(n => canvas.selection.has(n))
+                )
+                  run(canvas, action);
+              });
+            });
+        }),
       );
-    menu.addItem(item =>
-      item
-        .setSection(single ? 'canvas' : 'clipboard')
-        .setTitle(duplicate)
-        .setIcon('files')
-        .onClick(() => apply(duplicateCards)),
-    );
+    }
   }
 
-  plugin.registerEvent(
-    workspace.on('canvas:node-menu', (menu, node) =>
-      addItems(menu, node.canvas, true),
+  // These are private Canvas events. A missing menu must never prevent
+  // command registration or break another workspace event handler.
+  attempt('canvas:node-menu', () =>
+    plugin.registerEvent(
+      workspace.on('canvas:node-menu', (menu, node) => {
+        attempt('canvas:node-menu', () => addItems(menu, node.canvas, true));
+      }),
     ),
   );
-  plugin.registerEvent(
-    workspace.on('canvas:selection-menu', (menu, canvas) =>
-      addItems(menu, canvas, false),
+  attempt('canvas:selection-menu', () =>
+    plugin.registerEvent(
+      workspace.on('canvas:selection-menu', (menu, canvas) => {
+        attempt('canvas:selection-menu', () => addItems(menu, canvas, false));
+      }),
     ),
   );
-  for (const [id, name, action] of [
-    ['copy-cards', label('复制选中卡片', 'Copy selected cards'), copyCards],
-    [
-      'duplicate-cards',
-      label('为选中卡片创建副本', 'Duplicate selected cards'),
-      duplicateCards,
-    ],
-  ] as const) {
-    plugin.addCommand({
-      id,
-      name,
-      checkCallback: checking => {
-        const view = workspace.activeLeaf?.view;
-        if (view?.getViewType() !== 'canvas') return false;
-        const canvas = (view as {canvas?: unknown}).canvas;
-        if (!canUseCards(canvas)) return false;
-        if (!checking) run(canvas, action);
-        return true;
-      },
-    });
+  for (const action of actions) {
+    attempt(action.id, () =>
+      plugin.addCommand({
+        id: action.id,
+        name: action.name,
+        checkCallback: checking =>
+          attempt(action.id, () => {
+            const view = workspace.activeLeaf?.view;
+            if (view?.getViewType() !== 'canvas') return false;
+            const canvas = (view as {canvas?: unknown}).canvas;
+            if (!action.available(canvas)) return false;
+            if (!checking) run(canvas, action);
+            return true;
+          }) ?? false,
+      }),
+    );
   }
 }

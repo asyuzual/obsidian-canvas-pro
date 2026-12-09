@@ -1,3 +1,4 @@
+import {attempt, Cleanup} from './lifecycle';
 import {label} from './language';
 import {Notice, setIcon, setTooltip} from 'obsidian';
 import {InkLayer} from './ink-layer';
@@ -8,9 +9,9 @@ import type {InkCanvas, InkStroke} from './ink-store';
 type Board = InkCanvas &
   LayerCanvas & {
     wrapperEl: HTMLElement;
-    cardMenuEl: HTMLElement;
+    cardMenuEl?: HTMLElement;
     isHoldingSpace?: boolean;
-    deselectAll(): void;
+    deselectAll?(): void;
   };
 
 type Tool = 'pen' | 'eraser';
@@ -20,10 +21,11 @@ export function supportsInk(value: unknown): value is Board {
   return (
     supportsInkStore(value) &&
     !!(
-      c?.canvasEl &&
-      c.wrapperEl &&
-      c.cardMenuEl &&
-      typeof c.deselectAll === 'function'
+      c?.canvasEl?.ownerDocument?.defaultView &&
+      c.wrapperEl?.parentElement &&
+      typeof c.wrapperEl.setPointerCapture === 'function' &&
+      typeof c.wrapperEl.hasPointerCapture === 'function' &&
+      typeof c.wrapperEl.releasePointerCapture === 'function'
     )
   );
 }
@@ -34,93 +36,129 @@ export class CanvasInk {
   private tool?: Tool;
   private readonly store: InkStore;
   private readonly layer: InkLayer;
-  private readonly pen: HTMLButtonElement;
-  private readonly eraser: HTMLButtonElement;
-  private readonly events: AbortController;
-  private readonly lock: MutationObserver;
+  private readonly pen?: HTMLButtonElement;
+  private readonly eraser?: HTMLButtonElement;
+  private readonly cleanup = new Cleanup();
   private pointer?: number;
   private gestureFile?: unknown;
   private live?: InkStroke;
-  private readonly unsubscribe: () => void;
 
   constructor(private readonly canvas: Board) {
     const host = canvas.wrapperEl;
     const win = host.ownerDocument.defaultView!;
-    this.store = new InkStore(canvas);
-    this.layer = new InkLayer(canvas, (id, anchors) =>
-      this.store.bindLegacy(id, anchors),
-    );
-    const renderAll = () => this.layer.show(this.store.strokes());
-    this.unsubscribe = this.store.subscribe(owners => {
-      if (owners === null) return renderAll();
-      for (const id of owners) this.layer.update(id, this.store.strokesFor(id));
-    });
-    renderAll();
-    this.events = new win.AbortController();
+    try {
+      this.store = new InkStore(canvas);
+      this.cleanup.add(() => this.store.destroy());
+      this.layer = new InkLayer(canvas, (id, anchors) =>
+        this.store.bindLegacy(id, anchors),
+      );
+      this.cleanup.add(() => this.layer.destroy());
+      const renderAll = () => this.layer.show(this.store.strokes());
+      this.cleanup.add(
+        this.store.subscribe(owners => {
+          if (owners === null) return renderAll();
+          for (const id of owners)
+            this.layer.update(id, this.store.strokesFor(id));
+        }),
+      );
+      const events = new win.AbortController();
+      this.cleanup.add(() => events.abort());
 
-    this.pen = this.button(
+      const toolbar = new Cleanup();
+      const buttons = attempt('ink toolbar', () =>
+        this.installToolbar(toolbar),
+      );
+      if (buttons) {
+        this.pen = buttons.pen;
+        this.eraser = buttons.eraser;
+        this.cleanup.add(() => toolbar.dispose());
+      } else toolbar.dispose();
+      this.cleanup.add(() => host.classList.remove('canvas-lod-inking'));
+      this.cleanup.add(() => this.resetGesture());
+      this.setTool(undefined);
+      // Capture on the wrapper's parent so the native priority pointer handler
+      // runs only for gestures left to Canvas.
+      const parent = host.parentElement!;
+      const capture = {capture: true, signal: events.signal};
+      parent.addEventListener('pointerdown', this.down, capture);
+      parent.addEventListener('pointermove', this.move, capture);
+      parent.addEventListener('pointerup', this.up, capture);
+      parent.addEventListener('pointercancel', this.cancel, capture);
+      parent.addEventListener('lostpointercapture', this.cancel, capture);
+      const suppressClick = (e: MouseEvent) => {
+        if (this.tool && this.isSurface(e.target) && !canvas.isHoldingSpace) {
+          e.stopImmediatePropagation();
+          e.preventDefault();
+        }
+      };
+      parent.addEventListener('click', suppressClick, capture);
+      parent.addEventListener('dblclick', suppressClick, capture);
+      parent.addEventListener(
+        'keydown',
+        e => {
+          if (e.key === 'Escape' && this.tool) {
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            this.setTool(undefined);
+          }
+        },
+        capture,
+      );
+      win.addEventListener('blur', () => this.resetGesture(), {
+        signal: events.signal,
+      });
+      const lock = new win.MutationObserver(() => {
+        if (canvas.readonly && this.tool) this.setTool(undefined);
+      });
+      this.cleanup.add(() => lock.disconnect());
+      lock.observe(host, {attributes: true, attributeFilter: ['class']});
+      // Rendering may bind legacy strokes. Wait until setup has succeeded.
+      renderAll();
+    } catch (error) {
+      this.destroy();
+      throw error;
+    }
+  }
+
+  private installToolbar(toolbar: Cleanup) {
+    // The keyboard command still works if either button cannot be mounted.
+    const menu =
+      this.canvas.cardMenuEl ??
+      this.canvas.wrapperEl.querySelector<HTMLElement>('.canvas-card-menu');
+    if (typeof menu?.createEl !== 'function') return;
+    const button = (
+      name: Tool,
+      icon: string,
+      label: string,
+      action: () => void,
+    ) => {
+      const el = menu.createEl('button', {
+        cls: 'canvas-card-menu-button clickable-icon canvas-lod-ink-' + name,
+        attr: {'aria-label': label},
+      });
+      toolbar.add(() => el.remove());
+      setIcon(el, icon);
+      setTooltip(el, label, {placement: 'top'});
+      el.addEventListener('pointerdown', e => {
+        e.preventDefault();
+        e.stopPropagation();
+      });
+      el.addEventListener('click', action);
+      return el;
+    };
+    const pen = button(
       'pen',
       'pen-line',
       label('自由批注：在文字或画布上圈画', 'Draw on text or canvas'),
       () => this.toggle(),
     );
-    this.eraser = this.button(
+    const eraser = button(
       'eraser',
       'eraser',
       label('按笔擦除', 'Erase a stroke'),
       () => this.setTool(this.tool === 'eraser' ? 'pen' : 'eraser'),
     );
-    this.setTool(undefined);
-    // Capture on the wrapper's parent so the native priority pointer handler
-    // runs only for gestures left to Canvas.
-    const parent = host.parentElement!;
-    const capture = {capture: true, signal: this.events.signal};
-    parent.addEventListener('pointerdown', this.down, capture);
-    parent.addEventListener('pointermove', this.move, capture);
-    parent.addEventListener('pointerup', this.up, capture);
-    parent.addEventListener('pointercancel', this.cancel, capture);
-    parent.addEventListener('lostpointercapture', this.cancel, capture);
-    const suppressClick = (e: MouseEvent) => {
-      if (this.tool && this.isSurface(e.target) && !canvas.isHoldingSpace) {
-        e.stopImmediatePropagation();
-        e.preventDefault();
-      }
-    };
-    parent.addEventListener('click', suppressClick, capture);
-    parent.addEventListener('dblclick', suppressClick, capture);
-    parent.addEventListener(
-      'keydown',
-      e => {
-        if (e.key === 'Escape' && this.tool) {
-          e.preventDefault();
-          e.stopImmediatePropagation();
-          this.setTool(undefined);
-        }
-      },
-      capture,
-    );
-    win.addEventListener('blur', () => this.resetGesture(), {
-      signal: this.events.signal,
-    });
-    this.lock = new win.MutationObserver(() => {
-      if (canvas.readonly && this.tool) this.setTool(undefined);
-    });
-    this.lock.observe(host, {attributes: true, attributeFilter: ['class']});
-  }
-
-  private button(name: Tool, icon: string, label: string, action: () => void) {
-    const el = this.canvas.cardMenuEl.createEl('button', {
-      cls: 'canvas-card-menu-button clickable-icon canvas-lod-ink-' + name,
-      attr: {'aria-label': label},
-    });
-    setIcon(el, icon);
-    setTooltip(el, label, {placement: 'top'});
-    el.addEventListener('pointerdown', e => {
-      e.preventDefault();
-      e.stopPropagation();
-    });
-    el.addEventListener('click', action);
-    return el;
+    return {pen, eraser};
   }
 
   toggle() {
@@ -135,13 +173,14 @@ export class CanvasInk {
       return;
     }
     this.resetGesture();
-    if (tool && !this.tool) this.canvas.deselectAll();
+    if (tool && !this.tool)
+      attempt('ink selection', () => this.canvas.deselectAll?.());
     this.tool = tool;
     const host = this.canvas.wrapperEl;
     host.classList.toggle('canvas-lod-inking', !!tool);
-    this.pen.setAttribute('aria-pressed', String(tool === 'pen'));
-    this.eraser.setAttribute('aria-pressed', String(tool === 'eraser'));
-    this.eraser.hidden = !tool;
+    this.pen?.setAttribute('aria-pressed', String(tool === 'pen'));
+    this.eraser?.setAttribute('aria-pressed', String(tool === 'eraser'));
+    if (this.eraser) this.eraser.hidden = !tool;
     if (tool) host.focus({preventScroll: true});
   }
 
@@ -229,20 +268,23 @@ export class CanvasInk {
     if (this.pointer !== e.pointerId) return;
     e.preventDefault();
     e.stopImmediatePropagation();
-    if (!this.canvas.readonly && this.gestureFile === this.canvas.view.file) {
-      this.sample(e);
-      if (this.live?.points.length) {
-        this.layer.captureText(this.live);
-        if (!this.store.add(this.live))
-          new Notice(
-            label(
-              '这笔批注未保存，请确认卡片仍在当前画布中。',
-              'Stroke could not be saved. Check that the card is still on this canvas.',
-            ),
-          );
+    try {
+      if (!this.canvas.readonly && this.gestureFile === this.canvas.view.file) {
+        this.sample(e);
+        if (this.live?.points.length) {
+          this.layer.captureText(this.live);
+          if (!this.store.add(this.live))
+            new Notice(
+              label(
+                '这笔批注未保存，请确认卡片仍在当前画布中。',
+                'Stroke could not be saved. Check that the card is still on this canvas.',
+              ),
+            );
+        }
       }
+    } finally {
+      this.resetGesture();
     }
-    this.resetGesture();
   };
 
   private readonly cancel = (e: PointerEvent) => {
@@ -260,13 +302,6 @@ export class CanvasInk {
   }
 
   destroy() {
-    this.setTool(undefined);
-    this.events.abort();
-    this.lock.disconnect();
-    this.unsubscribe();
-    this.pen.remove();
-    this.eraser.remove();
-    this.layer.destroy();
-    this.store.destroy();
+    this.cleanup.dispose();
   }
 }

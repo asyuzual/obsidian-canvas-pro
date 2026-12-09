@@ -24,7 +24,11 @@ Zoom out and each card keeps its layout, including headings, lists, links, and i
 
 When the whole board fits on screen but the text is too small, open the command palette and run **Zoom to a readable text size**. It zooms the view around its center, keeping the spacing between cards.
 
-**[New in 0.0.5](https://github.com/menomemo/obsidian-canvas-in-flow/releases/tag/0.0.5) · Working with large canvases**
+**[New in 0.0.6](https://github.com/menomemo/obsidian-canvas-in-flow/releases/tag/0.0.6) · Independent Canvas features**
+
+Canvas in Flow checks each feature separately on every open canvas. If proportional zoom can't start, Obsidian uses its default zoom and you can keep drawing on cards. **Copy card** also works independently of **Duplicate**, so you can still copy a card to another canvas when duplication is unavailable.
+
+**Working with large canvases**
 
 When you move or resize a card, Canvas in Flow no longer scans the whole board for ink on each save. If you duplicate three cards, the plugin checks just those three copies for annotations.
 
@@ -63,6 +67,8 @@ Requires Obsidian **1.8.7 or later on desktop**, plus Node.js and npm to build t
 
 `npm run build` produces the bilingual release. For the original command labels, run `npm run build:personal` and use the three plugin files in `dist/personal/`.
 
-Run `npm run dev` to rebuild on save, `npm test` to run the tests, and `npm run lint` to check formatting and style. When reporting a zoom issue, run **Probe the open canvas** from the command palette to copy the current zoom and visible card details.
+Run `npm run dev` to rebuild on save, `npm test` to run the tests, and `npm run lint` to check formatting and style.
+
+If something stops working, run **Probe the open canvas** from the command palette. It copies the zoom level and visible card count, along with a list of features that are available, unsupported, or failed to start.
 
 To publish a release, update the version in `manifest.json` and `package.json`, add the version and its minimum Obsidian version to `versions.json`, then push a matching annotated Git tag. The release workflow tests, builds, and publishes the plugin.

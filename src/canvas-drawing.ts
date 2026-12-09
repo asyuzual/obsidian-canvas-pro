@@ -8,7 +8,8 @@ import {
   setTooltip,
 } from 'obsidian';
 import type {App, FileView} from 'obsidian';
-import {mountDrawingEditor} from './drawing-editor';
+import {mountDrawingEditor, supportsDrawingEditor} from './drawing-editor';
+import {attempt, Cleanup} from './lifecycle';
 
 interface DrawingNode {
   id: string;
@@ -21,38 +22,34 @@ interface DrawingNode {
 
 interface DrawingCanvas {
   canvasEl: HTMLElement;
-  cardMenuEl: HTMLElement;
+  cardMenuEl?: HTMLElement;
   readonly: boolean;
   nodes: Map<string, DrawingNode>;
   selection: Set<DrawingNode>;
-  posCenter(): {x: number; y: number};
-  createFileNode(options: {
+  posCenter?(): {x: number; y: number};
+  createFileNode?(options: {
     file: TFile;
     pos: {x: number; y: number};
     position: 'center';
     size: {width: number; height: number};
   }): DrawingNode;
-  deselectAll(): void;
-  selectOnly(node: DrawingNode): void;
-  requestSave(): void;
+  deselectAll?(): void;
+  selectOnly?(node: DrawingNode): void;
+  requestSave?(): void;
 }
 
 export function supportsDrawing(canvas: unknown): canvas is DrawingCanvas {
   const c = canvas as Partial<DrawingCanvas> | null;
-  return !!(
-    c?.cardMenuEl &&
-    c.nodes &&
-    c.selection &&
-    typeof c.posCenter === 'function' &&
-    typeof c.createFileNode === 'function' &&
-    typeof c.requestSave === 'function' &&
-    typeof c.deselectAll === 'function' &&
-    typeof c.selectOnly === 'function'
+  return (
+    !!c?.canvasEl &&
+    typeof c.nodes?.get === 'function' &&
+    typeof c.selection?.size === 'number' &&
+    typeof c.selection.values === 'function'
   );
 }
 
 interface DrawingPlugin {
-  createDrawing(name: string): Promise<TFile>;
+  createDrawing?(name: string): Promise<TFile>;
   isExcalidrawFile(file: TFile): boolean;
 }
 
@@ -60,12 +57,8 @@ function drawingPlugin(app: App): DrawingPlugin {
   const plugins = (
     app as App & {plugins?: {plugins: Record<string, Partial<DrawingPlugin>>}}
   ).plugins;
-  const plugin = plugins?.plugins['obsidian-excalidraw-plugin'];
-  if (
-    !plugin ||
-    typeof plugin.createDrawing !== 'function' ||
-    typeof plugin.isExcalidrawFile !== 'function'
-  )
+  const plugin = plugins?.plugins?.['obsidian-excalidraw-plugin'];
+  if (!plugin || typeof plugin.isExcalidrawFile !== 'function')
     throw new Error(
       label(
         '请先启用 Obsidian 的 Excalidraw 插件。',
@@ -113,8 +106,18 @@ function existingDrawing(
   return undefined;
 }
 
+function unsupported() {
+  return new Error(
+    label(
+      '当前 Canvas 或 Excalidraw 版本不支持此绘图操作。',
+      'This drawing action is unavailable with this version of Canvas or Excalidraw.',
+    ),
+  );
+}
+
 export class CanvasDrawings {
-  private readonly button: HTMLButtonElement;
+  private readonly resources = new Cleanup();
+  private pending?: Cleanup;
   private busy = false;
   private disposed = false;
   private finish?: (dispose?: boolean) => Promise<void>;
@@ -124,31 +127,41 @@ export class CanvasDrawings {
     private readonly view: FileView,
     private readonly canvas: DrawingCanvas,
   ) {
-    this.button = canvas.cardMenuEl.createEl('button', {
-      cls: 'canvas-card-menu-button canvas-lod-draw clickable-icon',
-      attr: {
-        'aria-label': label(
-          '在这里画图（Excalidraw）',
-          'Draw here with Excalidraw',
-        ),
-      },
-    });
-    setIcon(this.button, 'shapes');
-    setTooltip(
-      this.button,
-      label('在这里画图（Excalidraw）', 'Draw here with Excalidraw'),
-      {placement: 'top'},
-    );
-    this.button.addEventListener('pointerdown', e => {
-      e.preventDefault();
-      e.stopPropagation();
-    });
-    this.button.addEventListener('click', () => void this.start());
+    // The command remains available when Canvas has no card toolbar.
+    try {
+      if (typeof canvas.cardMenuEl?.createEl !== 'function') return;
+      const button = canvas.cardMenuEl.createEl('button', {
+        cls: 'canvas-card-menu-button canvas-lod-draw clickable-icon',
+        attr: {
+          'aria-label': label(
+            '在这里画图（Excalidraw）',
+            'Draw here with Excalidraw',
+          ),
+        },
+      });
+      this.resources.add(() => button.remove());
+      setIcon(button, 'shapes');
+      setTooltip(
+        button,
+        label('在这里画图（Excalidraw）', 'Draw here with Excalidraw'),
+        {placement: 'top'},
+      );
+      button.addEventListener('pointerdown', e => {
+        e.preventDefault();
+        e.stopPropagation();
+      });
+      button.addEventListener('click', () => void this.start());
+    } catch (error) {
+      this.resources.dispose();
+      console.warn('[canvas-lod] Drawing toolbar unavailable', error);
+    }
   }
 
   destroy() {
+    if (this.disposed) return;
     this.disposed = true;
-    this.button.remove();
+    this.resources.dispose();
+    this.pending?.dispose();
     if (this.finish) void this.finish(true).catch(showError);
   }
 
@@ -163,6 +176,12 @@ export class CanvasDrawings {
           label('请先解锁当前 Canvas。', 'Unlock this canvas first.'),
         );
       const plugin = drawingPlugin(this.app);
+      if (
+        !supportsDrawingEditor(this.app, this.view.leaf) ||
+        !this.view.contentEl?.ownerDocument.defaultView ||
+        typeof this.view.contentEl.createDiv !== 'function'
+      )
+        throw unsupported();
       if (c.selection.size > 1)
         throw new Error(
           label(
@@ -171,6 +190,12 @@ export class CanvasDrawings {
           ),
         );
       let node = c.selection.values().next().value as DrawingNode | undefined;
+      if (
+        node &&
+        (typeof node.getData !== 'function' ||
+          typeof node.nodeEl?.getBoundingClientRect !== 'function')
+      )
+        throw unsupported();
       const note = node?.file;
       const data = node?.getData();
       const source = this.view.file;
@@ -187,6 +212,11 @@ export class CanvasDrawings {
           ),
         );
       if (node?.isEditing) {
+        if (
+          typeof c.deselectAll !== 'function' ||
+          typeof c.selectOnly !== 'function'
+        )
+          throw unsupported();
         c.deselectAll();
         c.selectOnly(node);
       }
@@ -211,6 +241,24 @@ export class CanvasDrawings {
               'This version of Canvas cannot insert a drawing into a text card.',
             ),
           );
+        if (typeof plugin.createDrawing !== 'function') throw unsupported();
+        if (node) {
+          if (
+            typeof this.app.fileManager?.generateMarkdownLink !== 'function' ||
+            (note
+              ? typeof this.app.vault.process !== 'function'
+              : typeof c.requestSave !== 'function')
+          )
+            throw unsupported();
+        } else if (
+          typeof c.createFileNode !== 'function' ||
+          typeof c.posCenter !== 'function'
+        ) {
+          throw unsupported();
+        }
+        const pos = node ? undefined : c.posCenter!();
+        if (!node && (!Number.isFinite(pos?.x) || !Number.isFinite(pos?.y)))
+          throw unsupported();
         created = file = await plugin.createDrawing(
           label('手绘 ', 'Drawing ') +
             moment().format('YYYY-MM-DD HH.mm.ss') +
@@ -238,18 +286,24 @@ export class CanvasDrawings {
           if (note) await this.app.vault.process(note, append);
           else {
             node.setText!(append(node.getData().text ?? ''));
-            c.requestSave();
+            c.requestSave!();
           }
         } else {
-          node = c.createFileNode({
+          node = c.createFileNode!({
             file,
-            pos: c.posCenter(),
+            pos: pos!,
             position: 'center',
             size: {width: 640, height: 440},
           });
         }
       }
-      if (!this.disposed && node) await this.open(node, file);
+      if (
+        !this.disposed &&
+        node &&
+        this.view.file === source &&
+        c.nodes.get(node.id) === node
+      )
+        await this.open(node, file);
     } catch (err) {
       showError(err, created);
     } finally {
@@ -258,79 +312,93 @@ export class CanvasDrawings {
   }
 
   private async open(node: DrawingNode, file: TFile) {
-    const parent = this.view.contentEl;
-    const panel = parent.createDiv({
-      cls: 'canvas-lod-drawing-panel',
-      attr: {'aria-label': label('Excalidraw 绘图', 'Excalidraw drawing')},
-    });
-    const bar = panel.createDiv({cls: 'canvas-lod-drawing-bar'});
-    bar.createSpan({text: file.basename.replace(/\.excalidraw$/, '')});
-    const done = bar.createEl('button', {
-      cls: 'canvas-lod-drawing-close',
-      text: label('完成', 'Done'),
-    });
-    done.disabled = true;
-    const host = panel.createDiv({cls: 'canvas-lod-drawing-host'});
-    const place = () => {
-      const area = parent.getBoundingClientRect();
-      const anchor = node.nodeEl.getBoundingClientRect();
-      const width = Math.min(
-        Math.max(1, area.width - 8),
-        Math.max(420, anchor.width),
-      );
-      const height = Math.min(
-        Math.max(1, area.height - 8),
-        Math.max(330, anchor.height),
-      );
-      panel.style.width = width + 'px';
-      panel.style.height = height + 'px';
-      panel.style.left =
-        Math.max(4, Math.min(area.width - width - 4, anchor.left - area.left)) +
-        'px';
-      panel.style.top =
-        Math.max(4, Math.min(area.height - height - 4, anchor.top - area.top)) +
-        'px';
-    };
-    place();
-    const size = new parent.ownerDocument.defaultView!.ResizeObserver(place);
-    size.observe(parent);
-    // A pan or zoom elsewhere on the canvas also moves this card on screen.
-    const canvasFile = this.view.file;
-    const invalid = () =>
-      this.disposed ||
-      this.view.file !== canvasFile ||
-      this.canvas.nodes.get(node.id) !== node ||
-      this.app.vault.getAbstractFileByPath(file.path) !== file;
-    const checkTarget = () => {
-      if (invalid() && this.finish) void this.finish(true).catch(showError);
-    };
-    const camera = new parent.ownerDocument.defaultView!.MutationObserver(
-      records => {
-        if (records.some(record => record.type === 'childList')) checkTarget();
-        if (panel.isConnected) place();
-      },
-    );
-    camera.observe(this.canvas.canvasEl, {
-      attributes: true,
-      attributeFilter: ['style'],
-      childList: true,
-    });
-    const fileOpen = this.app.workspace.on('file-open', checkTarget);
-    const fileDelete = this.app.vault.on('delete', checkTarget);
-    const remove = () => {
-      this.app.workspace.offref(fileOpen);
-      this.app.vault.offref(fileDelete);
-      size.disconnect();
-      camera.disconnect();
-      panel.remove();
-    };
+    const resources = new Cleanup();
+    this.pending = resources;
     try {
+      const parent = this.view.contentEl;
+      const panel = parent.createDiv({
+        cls: 'canvas-lod-drawing-panel',
+        attr: {'aria-label': label('Excalidraw 绘图', 'Excalidraw drawing')},
+      });
+      resources.add(() => panel.remove());
+      const bar = panel.createDiv({cls: 'canvas-lod-drawing-bar'});
+      bar.createSpan({text: file.basename.replace(/\.excalidraw$/, '')});
+      const done = bar.createEl('button', {
+        cls: 'canvas-lod-drawing-close',
+        text: label('完成', 'Done'),
+      });
+      done.disabled = true;
+      const host = panel.createDiv({cls: 'canvas-lod-drawing-host'});
+      const place = () => {
+        const area = parent.getBoundingClientRect();
+        const anchor = node.nodeEl.getBoundingClientRect();
+        const width = Math.min(
+          Math.max(1, area.width - 8),
+          Math.max(420, anchor.width),
+        );
+        const height = Math.min(
+          Math.max(1, area.height - 8),
+          Math.max(330, anchor.height),
+        );
+        panel.style.width = width + 'px';
+        panel.style.height = height + 'px';
+        panel.style.left =
+          Math.max(
+            4,
+            Math.min(area.width - width - 4, anchor.left - area.left),
+          ) + 'px';
+        panel.style.top =
+          Math.max(
+            4,
+            Math.min(area.height - height - 4, anchor.top - area.top),
+          ) + 'px';
+      };
+      place();
+      const win = parent.ownerDocument.defaultView!;
+      if (typeof win.ResizeObserver === 'function') {
+        const size = new win.ResizeObserver(() =>
+          attempt('Drawing position', place),
+        );
+        resources.add(() => size.disconnect());
+        size.observe(parent);
+      }
+      // A pan or zoom elsewhere on the canvas also moves this card on screen.
+      const canvasFile = this.view.file;
+      const invalid = () =>
+        this.disposed ||
+        this.view.file !== canvasFile ||
+        this.canvas.nodes.get(node.id) !== node ||
+        this.app.vault.getAbstractFileByPath(file.path) !== file;
+      const checkTarget = () => {
+        if (attempt('Drawing target', invalid) === false) return;
+        if (this.finish) void this.finish(true).catch(showError);
+        else resources.dispose();
+      };
+      if (typeof win.MutationObserver === 'function') {
+        const camera = new win.MutationObserver(records => {
+          if (records.some(record => record.type === 'childList'))
+            checkTarget();
+          if (panel.isConnected) attempt('Drawing position', place);
+        });
+        resources.add(() => camera.disconnect());
+        camera.observe(this.canvas.canvasEl, {
+          attributes: true,
+          attributeFilter: ['style'],
+          childList: true,
+        });
+      }
+      const fileOpen = this.app.workspace.on('file-open', checkTarget);
+      resources.add(() => this.app.workspace.offref(fileOpen));
+      const fileDelete = this.app.vault.on('delete', checkTarget);
+      resources.add(() => this.app.vault.offref(fileDelete));
       const editor = await mountDrawingEditor(
         this.app,
         this.view.leaf,
         host,
         file,
+        resources,
       );
+      this.pending = undefined;
       let disposing = false;
       const close = async (dispose = false) => {
         disposing ||= dispose;
@@ -342,31 +410,34 @@ export class CanvasDrawings {
             done.disabled = false;
             throw error;
           }
-          remove();
+          resources.dispose();
           this.finish = undefined;
           this.busy = false;
           throw error;
         }
-        // Excalidraw's global refresh only visits windows with a Markdown
-        // leaf. Canvas can be the only open tab in this window.
-        if (panel.isConnected) {
-          for (const embed of Array.from(
-            parent.ownerDocument.querySelectorAll(
-              '.canvas .excalidraw-embedded-img[fileSource]',
-            ),
-          )) {
-            if (embed.getAttribute('fileSource') === file.path)
-              embed.dispatchEvent(
-                new parent.ownerDocument.defaultView!.CustomEvent(
-                  'excalidraw-embed-rerender',
-                  {bubbles: true},
-                ),
-              );
+        try {
+          // Excalidraw's global refresh only visits windows with a Markdown
+          // leaf. Canvas can be the only open tab in this window.
+          if (panel.isConnected) {
+            for (const embed of Array.from(
+              parent.ownerDocument.querySelectorAll(
+                '.canvas .excalidraw-embedded-img[fileSource]',
+              ),
+            )) {
+              if (embed.getAttribute('fileSource') === file.path)
+                embed.dispatchEvent(
+                  new parent.ownerDocument.defaultView!.CustomEvent(
+                    'excalidraw-embed-rerender',
+                    {bubbles: true},
+                  ),
+                );
+            }
           }
+        } finally {
+          resources.dispose();
+          this.finish = undefined;
+          this.busy = false;
         }
-        remove();
-        this.finish = undefined;
-        this.busy = false;
       };
       this.finish = close;
       if (invalid()) await close(true);
@@ -375,8 +446,11 @@ export class CanvasDrawings {
         done.addEventListener('click', () => void close().catch(showError));
       }
     } catch (err) {
-      remove();
+      resources.dispose();
+      if (this.finish) await this.finish(true).catch(showError);
       throw err;
+    } finally {
+      this.pending = undefined;
     }
   }
 }

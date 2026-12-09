@@ -20,3 +20,16 @@ void test('reports proportional zoom when native content is retained', () => {
   const s = formatProbe({...base, cardsUnloaded: 0, proportional: true});
   assert.match(s, /整张卡片按比例缩放/);
 });
+
+void test('reports supported, missing and failed modules separately', () => {
+  const s = formatProbe({
+    ...base,
+    cardsUnloaded: 0,
+    available: ['复制', '批注'],
+    unavailable: ['创建副本'],
+    failed: ['等比缩放'],
+  });
+  assert.match(s, /可用：复制、批注/);
+  assert.match(s, /接口缺失：创建副本/);
+  assert.match(s, /启动或检查失败：等比缩放/);
+});

@@ -1,3 +1,5 @@
+import {Cleanup} from './lifecycle';
+
 /** The fields used by Obsidian Canvas to mount content for visible nodes.
  * Canvas isn't part of the public API. Feature-detect each instance. */
 export interface NativeCanvas {
@@ -34,23 +36,28 @@ export function keepNativeContent(canvas: NativeCanvas): (() => void) | null {
   }
 
   const alwaysShowContent = () => -Infinity;
+  const layer = canvas.canvasEl;
+  const cleanup = new Cleanup();
+  // Request a repaint only after the original descriptor has been restored.
+  cleanup.add(() => canvas.requestFrame());
   Object.defineProperty(canvas, key, {
     configurable: true,
     enumerable: original?.enumerable ?? false,
     get: alwaysShowContent,
   });
-  const layer = canvas.canvasEl;
-  layer.classList.add('canvas-lod-proportional');
-  canvas.requestFrame();
-
-  return () => {
-    layer.classList.remove('canvas-lod-proportional');
-    if (
-      Object.getOwnPropertyDescriptor(canvas, key)?.get === alwaysShowContent
-    ) {
-      if (original) Object.defineProperty(canvas, key, original);
-      else Reflect.deleteProperty(canvas, key);
-    }
+  cleanup.add(() => {
+    if (Object.getOwnPropertyDescriptor(canvas, key)?.get !== alwaysShowContent)
+      return;
+    if (original) Object.defineProperty(canvas, key, original);
+    else Reflect.deleteProperty(canvas, key);
+  });
+  try {
+    layer.classList.add('canvas-lod-proportional');
+    cleanup.add(() => layer.classList.remove('canvas-lod-proportional'));
     canvas.requestFrame();
-  };
+    return () => cleanup.dispose();
+  } catch (error) {
+    cleanup.dispose();
+    throw error;
+  }
 }

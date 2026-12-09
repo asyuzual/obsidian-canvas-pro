@@ -9,6 +9,9 @@ import {label} from './language';
 export interface ProbeFacts {
   apiVersion: string;
   proportional?: boolean;
+  available?: string[];
+  unavailable?: string[];
+  failed?: string[];
   /** canvas.scale, if the internal field exists */
   scale?: number;
   /** inline transform of the .canvas layer */
@@ -60,6 +63,27 @@ export function formatProbe(f: ProbeFacts): string {
       label(
         '- 显示方式：整张卡片按比例缩放',
         '- Display: proportional card scaling',
+      ),
+    );
+  if (f.available?.length)
+    lines.push(
+      label(
+        `- 可用：${f.available.join('、')}`,
+        `- Available: ${f.available.join(', ')}`,
+      ),
+    );
+  if (f.unavailable?.length)
+    lines.push(
+      label(
+        `- 接口缺失：${f.unavailable.join('、')}`,
+        `- Unsupported: ${f.unavailable.join(', ')}`,
+      ),
+    );
+  if (f.failed?.length)
+    lines.push(
+      label(
+        `- 启动或检查失败：${f.failed.join('、')}`,
+        `- Failed: ${f.failed.join(', ')}`,
       ),
     );
   return lines.join('\n');

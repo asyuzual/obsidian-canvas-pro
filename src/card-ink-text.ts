@@ -1,3 +1,4 @@
+import {Cleanup} from './lifecycle';
 import {cardPreview} from './native-zoom';
 import {CardTextLayout} from './text-anchor';
 import type {Point} from './text-anchor';
@@ -6,9 +7,9 @@ import type {Point} from './text-anchor';
  * mapped into the scrolling SVG group's card-local coordinate system. */
 export class CardInkText {
   private readonly win: Window;
-  private readonly outer: MutationObserver;
+  private readonly cleanup = new Cleanup();
   private readonly inner: MutationObserver;
-  private readonly resize: ResizeObserver;
+  private readonly resize?: ResizeObserver;
   private frame: HTMLIFrameElement | null = null;
   private doc: Document | null = null;
   private root: HTMLElement | null = null;
@@ -22,30 +23,57 @@ export class CardInkText {
   ) {
     const win = node.ownerDocument.defaultView!;
     this.win = win;
-    this.outer = new win.MutationObserver(records => {
-      if (records.some(r => !this.group.ownerSVGElement?.contains(r.target)))
-        this.schedule();
-    });
-    this.outer.observe(node, {
-      subtree: true,
-      childList: true,
-      characterData: true,
-      attributes: true,
-      attributeFilter: ['class'],
-    });
-    this.inner = new win.MutationObserver(records => {
-      if (
-        !this.root?.isConnected ||
-        records.some(r => this.root?.contains(r.target))
-      )
-        this.schedule();
-    });
-    this.resize = new win.ResizeObserver(() => this.schedule());
-    this.resize.observe(node);
-    node.addEventListener('scroll', this.syncScroll, true);
-    node.addEventListener('load', this.schedule, true);
-    node.ownerDocument.fonts.addEventListener('loadingdone', this.schedule);
-    this.sync();
+    try {
+      const outer = new win.MutationObserver(records => {
+        if (records.some(r => !this.group.ownerSVGElement?.contains(r.target)))
+          this.schedule();
+      });
+      this.cleanup.add(() => outer.disconnect());
+      outer.observe(node, {
+        subtree: true,
+        childList: true,
+        characterData: true,
+        attributes: true,
+        attributeFilter: ['class'],
+      });
+      this.inner = new win.MutationObserver(records => {
+        if (
+          !this.root?.isConnected ||
+          records.some(r => this.root?.contains(r.target))
+        )
+          this.schedule();
+      });
+      this.cleanup.add(() => this.inner.disconnect());
+      if (typeof win.ResizeObserver === 'function') {
+        this.resize = new win.ResizeObserver(() => this.schedule());
+        this.cleanup.add(() => this.resize?.disconnect());
+        this.resize.observe(node);
+      }
+      node.addEventListener('scroll', this.syncScroll, true);
+      this.cleanup.add(() =>
+        node.removeEventListener('scroll', this.syncScroll, true),
+      );
+      node.addEventListener('load', this.schedule, true);
+      this.cleanup.add(() =>
+        node.removeEventListener('load', this.schedule, true),
+      );
+      const fonts = node.ownerDocument.fonts;
+      fonts?.addEventListener('loadingdone', this.schedule);
+      this.cleanup.add(() =>
+        fonts?.removeEventListener('loadingdone', this.schedule),
+      );
+      this.cleanup.add(() =>
+        this.doc?.removeEventListener('scroll', this.syncScroll, true),
+      );
+      this.cleanup.add(() =>
+        this.doc?.fonts?.removeEventListener('loadingdone', this.schedule),
+      );
+      this.cleanup.add(() => this.win.cancelAnimationFrame(this.pending));
+      this.sync();
+    } catch (error) {
+      this.destroy();
+      throw error;
+    }
   }
 
   get reading() {
@@ -83,10 +111,10 @@ export class CardInkText {
     if (this.doc !== doc) {
       this.inner.disconnect();
       this.doc?.removeEventListener('scroll', this.syncScroll, true);
-      this.doc?.fonts.removeEventListener('loadingdone', this.schedule);
+      this.doc?.fonts?.removeEventListener('loadingdone', this.schedule);
       this.doc = doc;
       doc?.addEventListener('scroll', this.syncScroll, true);
-      doc?.fonts.addEventListener('loadingdone', this.schedule);
+      doc?.fonts?.addEventListener('loadingdone', this.schedule);
       if (doc)
         this.inner.observe(doc, {
           subtree: true,
@@ -102,9 +130,9 @@ export class CardInkText {
       : (preview?.querySelector<HTMLElement>('.markdown-preview-sizer') ??
         preview);
     if (root !== this.root) {
-      if (this.root) this.resize.unobserve(this.root);
+      if (this.root) this.resize?.unobserve(this.root);
       this.root = root;
-      if (root) this.resize.observe(root);
+      if (root) this.resize?.observe(root);
     }
     this.scroller = editing
       ? (doc?.querySelector('.cm-scroller') ?? null)
@@ -139,17 +167,6 @@ export class CardInkText {
   }
 
   destroy() {
-    this.win.cancelAnimationFrame(this.pending);
-    this.outer.disconnect();
-    this.inner.disconnect();
-    this.resize.disconnect();
-    this.node.removeEventListener('scroll', this.syncScroll, true);
-    this.node.removeEventListener('load', this.schedule, true);
-    this.node.ownerDocument.fonts.removeEventListener(
-      'loadingdone',
-      this.schedule,
-    );
-    this.doc?.removeEventListener('scroll', this.syncScroll, true);
-    this.doc?.fonts.removeEventListener('loadingdone', this.schedule);
+    this.cleanup.dispose();
   }
 }

@@ -65,3 +65,28 @@ void test('leaves unsupported canvases alone', () => {
   assert.equal(keepNativeContent(canvas), null);
   assert.equal(canvas.frames, 0);
 });
+
+void test('a failed first repaint rolls back zoom and its CSS class', () => {
+  const canvas = new Canvas();
+  canvas.requestFrame = () => {
+    if (++canvas.frames === 1) throw new Error('not ready');
+  };
+  assert.throws(() => keepNativeContent(canvas), /not ready/);
+  assert.equal(canvas.zoomBreakpoint, -1.7);
+  assert.equal(
+    Object.prototype.hasOwnProperty.call(canvas, 'zoomBreakpoint'),
+    false,
+  );
+  assert.equal(canvas.classes.size, 0);
+});
+
+void test('repeated cleanup does not remove a newer session’s zoom', () => {
+  const canvas = new Canvas();
+  const stop = keepNativeContent(canvas)!;
+  stop();
+  const next = keepNativeContent(canvas)!;
+  stop();
+  assert.equal(canvas.zoomBreakpoint, -Infinity);
+  assert.ok(canvas.classes.has('canvas-lod-proportional'));
+  next();
+});

@@ -1,3 +1,4 @@
+import {attempt, Cleanup} from './lifecycle';
 import {isTextAnchor} from './text-anchor';
 import type {TextAnchor} from './text-anchor';
 
@@ -36,26 +37,37 @@ export interface InkCanvas {
   getData(): JsonRecord;
   requestSave(pushHistory?: boolean): void;
   importData(...args: unknown[]): unknown;
-  applyHistory(...args: unknown[]): unknown;
   clear(): void;
   addNode?(node: {id: string}): void;
   removeNode?(node: {id: string}): void;
 }
 
+type Hook = 'importData' | 'clear' | 'addNode' | 'removeNode';
+
+function canHook(canvas: object, key: Hook) {
+  const descriptor = Object.getOwnPropertyDescriptor(canvas, key);
+  return descriptor
+    ? descriptor.configurable === true
+    : Object.isExtensible(canvas);
+}
+
 export function supportsInkStore(value: unknown): value is InkCanvas {
   const c = value as Partial<InkCanvas> | null;
   return !!(
-    c?.data &&
+    c &&
+    isRecord(c.data) &&
     c.view &&
     typeof c.nodes?.get === 'function' &&
+    typeof c.nodes[Symbol.iterator] === 'function' &&
     Array.isArray(c.history?.data) &&
     typeof c.requestPushHistory?.run === 'function' &&
     typeof c.getData === 'function' &&
     typeof c.pushHistory === 'function' &&
     typeof c.requestSave === 'function' &&
     typeof c.importData === 'function' &&
-    typeof c.applyHistory === 'function' &&
-    typeof c.clear === 'function'
+    typeof c.clear === 'function' &&
+    canHook(c, 'importData') &&
+    canHook(c, 'clear')
   );
 }
 
@@ -190,54 +202,65 @@ type Listener = (owners: ReadonlySet<Owner> | null) => void;
 
 export class InkStore {
   private readonly listeners = new Set<Listener>();
-  private readonly restore: Array<() => void> = [];
+  private readonly cleanup = new Cleanup();
   private pending: Set<Owner> | null | undefined;
   private replacing = false;
 
   constructor(private readonly canvas: InkCanvas) {
     // Saving already serializes the board in Obsidian. Moving, resizing or
     // editing ordinary cards does not change ink. Track actual changes instead.
-    for (const key of [
-      'importData',
-      'clear',
-      'addNode',
-      'removeNode',
-    ] as const) {
-      const original = Object.getOwnPropertyDescriptor(canvas, key);
-      const previous = canvas[key];
-      if (typeof previous !== 'function') continue;
-      if (original ? !original.configurable : !Object.isExtensible(canvas))
-        continue;
-      const wrapped = (...args: unknown[]) => {
-        const outer = this.replacing;
-        const reset =
-          key === 'clear' || (key === 'importData' && args[1] !== false);
-        this.replacing = outer || reset;
-        try {
-          const result = Reflect.apply(previous, canvas, args) as unknown;
-          if (!outer) {
-            if (reset) this.invalidate(null);
-            else if (key === 'importData') this.imported(args[0]);
-            else if (isRecord(args[0]) && typeof args[0].id === 'string')
-              this.invalidate(args[0].id);
-          }
-          return result;
-        } finally {
-          this.replacing = outer;
-        }
-      };
-      Object.defineProperty(canvas, key, {
-        configurable: true,
-        writable: true,
-        value: wrapped,
-      });
-      this.restore.push(() => {
-        if (canvas[key] !== wrapped) return;
-        if (original) Object.defineProperty(canvas, key, original);
-        else Reflect.deleteProperty(canvas, key);
-      });
+    try {
+      this.watch('importData');
+      this.watch('clear');
+    } catch (error) {
+      this.cleanup.dispose();
+      throw error;
+    }
+    for (const key of ['addNode', 'removeNode'] as const) {
+      // Import, undo and ink edits still work without these optional hooks.
+      attempt('ink ' + key, () => this.watch(key));
     }
     stores.add(this);
+  }
+
+  private watch(key: Hook) {
+    const canvas = this.canvas;
+    const original = Object.getOwnPropertyDescriptor(canvas, key);
+    const previous = canvas[key];
+    if (typeof previous !== 'function' || !canHook(canvas, key)) {
+      if (key === 'clear' || key === 'importData')
+        throw new Error('Ink cannot watch ' + key);
+      return;
+    }
+    const wrapped = (...args: unknown[]) => {
+      const outer = this.replacing;
+      const reset =
+        key === 'clear' || (key === 'importData' && args[1] !== false);
+      this.replacing = outer || reset;
+      try {
+        const result = Reflect.apply(previous, canvas, args) as unknown;
+        if (!outer && this.listeners.size) {
+          if (reset) this.invalidate(null);
+          else if (key === 'importData') this.imported(args[0]);
+          else if (isRecord(args[0]) && typeof args[0].id === 'string')
+            this.invalidate(args[0].id);
+        }
+        return result;
+      } finally {
+        this.replacing = outer;
+      }
+    };
+    Object.defineProperty(canvas, key, {
+      configurable: true,
+      writable: true,
+      value: wrapped,
+    });
+    this.cleanup.add(() => {
+      if (Object.getOwnPropertyDescriptor(canvas, key)?.value !== wrapped)
+        return;
+      if (original) Object.defineProperty(canvas, key, original);
+      else Reflect.deleteProperty(canvas, key);
+    });
   }
 
   private imported(data: unknown) {
@@ -271,7 +294,7 @@ export class InkStore {
   strokesFor(nodeId: Owner): InkStroke[] {
     if (nodeId === undefined) return [...read(this.canvas.data)];
     const node = this.canvas.nodes.get(nodeId);
-    return node
+    return typeof node?.getData === 'function'
       ? read(node.getData()).map(stroke => ({...stroke, nodeId}))
       : [];
   }
@@ -279,6 +302,7 @@ export class InkStore {
   strokes(): InkStroke[] {
     const strokes: InkStroke[] = [...read(this.canvas.data)];
     for (const [nodeId, node] of this.canvas.nodes) {
+      if (typeof node?.getData !== 'function') continue;
       for (const stroke of read(node.getData()))
         strokes.push({...stroke, nodeId});
     }
@@ -311,11 +335,16 @@ export class InkStore {
       peer => peer.canvas.view.file === c.view.file,
     );
     if (
-      peers.some(
-        peer =>
-          !peer.canvas.history.replace ||
-          peer.canvas.nodes.get(nodeId)?.isEditing,
-      )
+      peers.some(peer => {
+        const owner = peer.canvas.nodes.get(nodeId);
+        return (
+          typeof peer.canvas.history.replace !== 'function' ||
+          owner?.isEditing ||
+          (owner &&
+            (typeof owner.getData !== 'function' ||
+              typeof owner.setData !== 'function'))
+        );
+      })
     )
       return;
 
@@ -343,7 +372,12 @@ export class InkStore {
     const c = this.canvas;
     const node =
       stroke.nodeId === undefined ? undefined : c.nodes.get(stroke.nodeId);
-    if (stroke.nodeId !== undefined && !node) return false;
+    if (
+      stroke.nodeId !== undefined &&
+      (typeof node?.getData !== 'function' ||
+        typeof node.setData !== 'function')
+    )
+      return false;
     const next = edit(node ? node.getData() : c.data, stroke, adding);
     if (!next) return false;
     c.requestPushHistory.run();
@@ -377,9 +411,9 @@ export class InkStore {
   }
 
   destroy() {
-    for (const restore of this.restore) restore();
     this.pending = undefined;
     this.listeners.clear();
     stores.delete(this);
+    this.cleanup.dispose();
   }
 }

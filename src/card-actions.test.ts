@@ -1,6 +1,14 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {canUseCards, copyCards, duplicateCards} from './card-actions';
+import {
+  canUseCards,
+  canCopyCards,
+  canDuplicateCards,
+  supportsCardCopy,
+  supportsCardDuplicate,
+  copyCards,
+  duplicateCards,
+} from './card-actions';
 import type {CardCanvas} from './card-actions';
 
 function card(id: string, x = 0, type = 'text') {
@@ -244,4 +252,132 @@ void test('desktop menus use the native copy route without a browser gesture', (
   assert.ok(copyCards(canvas));
   assert.deepEqual(calls, ['native', 'g,a,b', 'native']);
   assert.equal(listening(), false);
+});
+
+void test('capability reports do not depend on a selection, lock or edit state', () => {
+  const {canvas, selection} = fixture();
+  selection.clear();
+  canvas.readonly = true;
+  assert.ok(supportsCardCopy(canvas));
+  assert.ok(supportsCardDuplicate(canvas));
+  assert.equal(canCopyCards(canvas), false);
+  assert.equal(canDuplicateCards(canvas), false);
+});
+
+void test('missing mutation APIs leave native cross-board clipboard data intact', () => {
+  for (const key of [
+    'cloneData',
+    'importData',
+    'selectAll',
+    'requestSave',
+    'requestPushHistory',
+    'getIntersectingNodes',
+  ]) {
+    const {canvas, clipboard, calls, selection, b} = fixture();
+    selection.add(b);
+    Object.defineProperty(canvas, key, {
+      get() {
+        throw Error('unsupported');
+      },
+    });
+    assert.equal(canDuplicateCards(canvas), false);
+    assert.equal(duplicateCards(canvas), false);
+    assert.ok(copyCards(canvas));
+    assert.deepEqual(
+      JSON.parse(clipboard.get('obsidian/canvas')!),
+      canvas.getSelectionData(selection),
+    );
+    assert.deepEqual(calls, ['prevent']);
+  }
+});
+
+void test('missing clipboard support does not disable duplicate or write the clipboard', () => {
+  const {canvas, doc, calls, clipboard} = fixture();
+  Reflect.deleteProperty(doc, 'execCommand');
+  assert.equal(canCopyCards(canvas), false);
+  assert.equal(copyCards(canvas), false);
+  assert.ok(duplicateCards(canvas));
+  assert.deepEqual(calls, ['flush', 'import', 'save', 'flush', 'a2']);
+  assert.equal(clipboard.size, 0);
+});
+
+void test('restricted desktop bridges fall back to a scoped native Canvas payload', () => {
+  for (const remote of [
+    {
+      get getCurrentWebContents() {
+        throw Error('blocked');
+      },
+    },
+    {
+      getCurrentWebContents() {
+        throw Error('blocked');
+      },
+    },
+    {
+      getCurrentWebContents: () => ({
+        copy() {
+          throw Error('blocked');
+        },
+      }),
+    },
+  ]) {
+    const {canvas, doc, clipboard, listening} = fixture();
+    Object.assign(doc, {defaultView: {electron: {remote}}});
+    assert.ok(copyCards(canvas));
+    assert.ok(clipboard.has('obsidian/canvas'));
+    assert.equal(listening(), false);
+  }
+});
+
+void test('only selected groups require the containment API', () => {
+  const {canvas, selection, group, calls} = fixture();
+  Reflect.deleteProperty(canvas, 'getContainingNodes');
+  assert.ok(copyCards(canvas));
+  assert.ok(duplicateCards(canvas));
+  const before = [...calls];
+  selection.add(group);
+  assert.equal(copyCards(canvas), false);
+  assert.equal(duplicateCards(canvas), false);
+  assert.deepEqual(calls, before);
+});
+
+void test('a broken selection getter disables both actions without throwing', () => {
+  const {canvas} = fixture();
+  Object.defineProperty(canvas, 'selection', {
+    get() {
+      throw Error('unsupported');
+    },
+  });
+  assert.equal(canCopyCards(canvas), false);
+  assert.equal(canDuplicateCards(canvas), false);
+});
+
+void test('command availability checks avoid reading healthy card payloads', () => {
+  const {canvas, a} = fixture();
+  let reads = 0;
+  const get = a.getData;
+  a.getData = () => {
+    reads++;
+    return get();
+  };
+  assert.ok(canCopyCards(canvas));
+  assert.ok(canDuplicateCards(canvas));
+  assert.equal(reads, 0);
+});
+
+void test('malformed native clones cannot alter the board or history', () => {
+  const {canvas, b, selection, calls} = fixture();
+  selection.add(b);
+  canvas.cloneData = data => {
+    for (const node of data.nodes) node.id = 'same-id';
+    return data;
+  };
+  assert.equal(duplicateCards(canvas), false);
+  canvas.cloneData = data => {
+    data.nodes.pop();
+    data.nodes[0].id = 'new-id';
+    return data;
+  };
+  assert.equal(duplicateCards(canvas), false);
+  assert.deepEqual(calls, []);
 });

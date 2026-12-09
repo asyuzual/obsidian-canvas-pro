@@ -1,5 +1,5 @@
 import {cardPreview} from './native-zoom';
-import type {NativeCanvas} from './native-zoom';
+import {attempt, Cleanup} from './lifecycle';
 
 const FONT = '--canvas-lod-reading-size';
 const SIZED = 'canvas-lod-sized';
@@ -11,8 +11,7 @@ const EDITOR_FRAME =
 interface EditorState {
   root: HTMLElement;
   preview: HTMLElement | null;
-  releasePreview?: () => void;
-  releaseListStyles: () => void;
+  cleanup: Cleanup;
 }
 
 /** The editor iframe has its own root font size. Resolve the theme's gaps in
@@ -21,10 +20,13 @@ function syncEditorTypography(preview: HTMLElement, root: HTMLElement) {
   const win = preview.ownerDocument.defaultView!;
   root.style.setProperty(FONT, win.getComputedStyle(preview).fontSize);
   const ruler = preview.createSpan({cls: 'canvas-lod-spacing-probe'});
-  const style = win.getComputedStyle(ruler);
-  root.style.setProperty(PARAGRAPH_GAP, style.paddingTop);
-  root.style.setProperty(HEADING_GAP, style.paddingBottom);
-  ruler.remove();
+  try {
+    const style = win.getComputedStyle(ruler);
+    root.style.setProperty(PARAGRAPH_GAP, style.paddingTop);
+    root.style.setProperty(HEADING_GAP, style.paddingBottom);
+  } finally {
+    ruler.remove();
+  }
 }
 
 function clearEditor(root: HTMLElement) {
@@ -42,7 +44,7 @@ function holdPreviewWhileMounting(preview: HTMLElement, root: HTMLElement) {
   const source = '.markdown-source-view.mod-inside-iframe';
   if (!wrapper || root.querySelector(source)) return;
   const win = preview.ownerDocument.defaultView!;
-  const observer = new MutationObserver(() => {
+  const observer = new win.MutationObserver(() => {
     if (root.querySelector(source)) release();
   });
   const release = () => {
@@ -52,9 +54,9 @@ function holdPreviewWhileMounting(preview: HTMLElement, root: HTMLElement) {
   };
   // If a future Canvas version mounts something else, hand painting back
   // to the host instead of leaving old Markdown over a working editor.
+  observer.observe(root, {childList: true, subtree: true});
   const fallback = win.setTimeout(release, 250);
   wrapper.classList.add('canvas-lod-awaiting-editor');
-  observer.observe(root, {childList: true, subtree: true});
   return release;
 }
 
@@ -63,8 +65,14 @@ function holdPreviewWhileMounting(preview: HTMLElement, root: HTMLElement) {
  * rows freely and retain ownership of its DOM, selections and whitespace. */
 function alignListContinuations(root: HTMLElement) {
   const doc = root.ownerDocument;
-  const sheet = new doc.defaultView!.CSSStyleSheet();
-  doc.adoptedStyleSheets = [...doc.adoptedStyleSheets, sheet];
+  const win = doc.defaultView;
+  if (
+    !win?.CSSStyleSheet ||
+    !doc.adoptedStyleSheets ||
+    !win.CSS?.supports('selector(:has(*))')
+  )
+    return;
+  const sheet = new win.CSSStyleSheet();
   const levels = new Set<number>();
   const indentClass = '.cm-hmd-list-indent';
   const addLevel = (indent: Element) => {
@@ -83,7 +91,7 @@ function alignListContinuations(root: HTMLElement) {
       addLevel(indent);
   };
   scan(root);
-  const observer = new MutationObserver(records => {
+  const observer = new win.MutationObserver(records => {
     for (const record of records) {
       if (record.type === 'attributes') {
         const el = record.target as Element;
@@ -99,6 +107,12 @@ function alignListContinuations(root: HTMLElement) {
     childList: true,
     subtree: true,
   });
+  try {
+    doc.adoptedStyleSheets = [...doc.adoptedStyleSheets, sheet];
+  } catch (error) {
+    observer.disconnect();
+    throw error;
+  }
   return () => {
     observer.disconnect();
     doc.adoptedStyleSheets = doc.adoptedStyleSheets.filter(s => s !== sheet);
@@ -109,13 +123,10 @@ function alignListContinuations(root: HTMLElement) {
  * to its separate document for the theme metrics and the native handoff. */
 export class CardTypography {
   private readonly editors = new Map<HTMLElement, EditorState>();
-  private readonly layer: HTMLElement;
-  private readonly observer: MutationObserver;
+  private readonly cleanup = new Cleanup();
 
-  constructor(canvas: NativeCanvas) {
-    const layer = canvas.canvasEl;
-    this.layer = layer;
-    this.observer = new layer.ownerDocument.defaultView!.MutationObserver(
+  constructor(private readonly layer: HTMLElement) {
+    const observer = new layer.ownerDocument.defaultView!.MutationObserver(
       records => {
         const changed = new Set<HTMLElement>();
         for (const record of records) {
@@ -144,33 +155,46 @@ export class CardTypography {
         for (const node of changed) this.syncEditor(node);
       },
     );
-    this.observer.observe(layer, {
-      attributes: true,
-      attributeFilter: ['class'],
-      childList: true,
-      subtree: true,
-    });
-    for (const node of Array.from(
-      layer.querySelectorAll<HTMLElement>(':scope > .canvas-node.is-editing'),
-    ))
-      this.syncEditor(node);
-    layer.addEventListener('load', this.onLoad, true);
-    layer.ownerDocument.fonts.addEventListener('loadingdone', this.refresh);
+    try {
+      layer.classList.add('canvas-lod-typography');
+      this.cleanup.add(() => layer.classList.remove('canvas-lod-typography'));
+      this.cleanup.add(() => observer.disconnect());
+      observer.observe(layer, {
+        attributes: true,
+        attributeFilter: ['class'],
+        childList: true,
+        subtree: true,
+      });
+      for (const node of Array.from(
+        layer.querySelectorAll<HTMLElement>(':scope > .canvas-node.is-editing'),
+      ))
+        this.syncEditor(node);
+      layer.addEventListener('load', this.onLoad, true);
+      this.cleanup.add(() =>
+        layer.removeEventListener('load', this.onLoad, true),
+      );
+      const fonts = layer.ownerDocument.fonts;
+      if (fonts?.addEventListener) {
+        fonts.addEventListener('loadingdone', this.refresh);
+        this.cleanup.add(() =>
+          fonts.removeEventListener('loadingdone', this.refresh),
+        );
+      }
+    } catch (error) {
+      this.destroy();
+      throw error;
+    }
   }
 
   readonly refresh = () => {
     for (const {root, preview} of this.editors.values())
-      if (preview) syncEditorTypography(preview, root);
+      if (preview)
+        attempt('editor metrics', () => syncEditorTypography(preview, root));
   };
 
   destroy() {
-    this.observer.disconnect();
-    this.layer.removeEventListener('load', this.onLoad, true);
-    this.layer.ownerDocument.fonts.removeEventListener(
-      'loadingdone',
-      this.refresh,
-    );
-    for (const editor of this.editors.values()) this.release(editor);
+    this.cleanup.dispose();
+    for (const editor of this.editors.values()) editor.cleanup.dispose();
     this.editors.clear();
   }
 
@@ -181,36 +205,36 @@ export class CardTypography {
     if (node) this.syncEditor(node);
   };
 
-  private release(editor: EditorState) {
-    editor.releasePreview?.();
-    editor.releaseListStyles();
-    clearEditor(editor.root);
-  }
-
   private syncEditor(node: HTMLElement) {
     const frame =
       node.parentElement === this.layer && node.classList.contains('is-editing')
         ? node.querySelector<HTMLIFrameElement>(EDITOR_FRAME)
         : null;
-    const root = frame?.contentDocument?.documentElement;
+    const root = attempt(
+      'editor document',
+      () => frame?.contentDocument?.documentElement,
+    );
     const previous = this.editors.get(node);
     const preview = root ? cardPreview(node) : null;
     if (previous && previous.root === root && previous.preview === preview)
       return;
     if (previous) {
-      this.release(previous);
+      previous.cleanup.dispose();
       this.editors.delete(node);
     }
     if (!root) return;
+    const cleanup = new Cleanup();
     root.classList.add(SIZED);
-    if (preview) syncEditorTypography(preview, root);
-    this.editors.set(node, {
-      root,
-      preview,
-      releaseListStyles: alignListContinuations(root),
-      releasePreview: preview
-        ? holdPreviewWhileMounting(preview, root)
-        : undefined,
-    });
+    cleanup.add(() => clearEditor(root));
+    this.editors.set(node, {root, preview, cleanup});
+    const lists = attempt('list alignment', () => alignListContinuations(root));
+    if (lists) cleanup.add(lists);
+    if (preview) {
+      attempt('editor metrics', () => syncEditorTypography(preview, root));
+      const release = attempt('editor handoff', () =>
+        holdPreviewWhileMounting(preview, root),
+      );
+      if (release) cleanup.add(release);
+    }
   }
 }

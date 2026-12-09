@@ -1,16 +1,13 @@
 import {label, setReleaseLanguage} from './language';
 import {Notice, Plugin, apiVersion, getLanguage} from 'obsidian';
-import type {FileView, View} from 'obsidian';
+import type {Command, View} from 'obsidian';
 import {registerCardActions} from './card-menu';
-import {CanvasInk, supportsInk} from './canvas-ink';
-import {CanvasDrawings, supportsDrawing} from './canvas-drawing';
-import {installEdgeDisplay} from './edge-display';
-import {isNativeCanvas, keepNativeContent} from './native-zoom';
-import type {NativeCanvas} from './native-zoom';
+import {canvasOf, CanvasSession, getHost} from './canvas-session';
+import {supportsCardCopy, supportsCardDuplicate} from './card-actions';
+import {attempt} from './lifecycle';
 import {formatProbe} from './probe';
 import type {ProbeFacts} from './probe';
 import {canZoom, zoomToReadableText} from './readable-zoom';
-import {CardTypography} from './reading-size';
 
 declare const BILINGUAL_RELEASE: boolean;
 
@@ -24,17 +21,34 @@ let cachedBaseFontPx: number | undefined;
 function baseFontPx(): number {
   if (cachedBaseFontPx === undefined) {
     const probe = document.body.createDiv({cls: 'canvas-lod-font-probe'});
-    cachedBaseFontPx = parseFloat(getComputedStyle(probe).fontSize) || 16;
-    probe.remove();
+    try {
+      cachedBaseFontPx = parseFloat(getComputedStyle(probe).fontSize) || 16;
+    } finally {
+      probe.remove();
+    }
   }
   return cachedBaseFontPx;
 }
 
-type CanvasView = View & {canvas?: unknown};
-
 /** Gathers the facts the probe report shows from an open canvas view. */
-function collectProbe(view: View): ProbeFacts {
-  const canvas = (view as unknown as {canvas?: {scale?: unknown}}).canvas;
+function collectProbe(view: View, session?: CanvasSession): ProbeFacts {
+  const canvas = canvasOf(view);
+  const scale = attempt(
+    'scale',
+    () => (canvas as {scale?: unknown} | undefined)?.scale,
+  );
+  const available = [...(session?.active ?? [])];
+  const unavailable = [...(session?.unavailable ?? [])];
+  const failed = [...(session?.failed ?? [])];
+  for (const [name, supports] of [
+    [label('可读字号', 'Readable zoom'), canZoom],
+    [label('复制', 'Copy'), supportsCardCopy],
+    [label('创建副本', 'Duplicate'), supportsCardDuplicate],
+  ] as const) {
+    const ok = attempt(name, () => supports(canvas));
+    if (ok === undefined) failed.push(name);
+    else (ok ? available : unavailable).push(name);
+  }
   const root = view.containerEl;
   const layer = root.querySelector<HTMLElement>('.canvas');
   const nodeEls = Array.from(
@@ -45,7 +59,10 @@ function collectProbe(view: View): ProbeFacts {
   );
   return {
     apiVersion,
-    scale: typeof canvas?.scale === 'number' ? canvas.scale : undefined,
+    scale: typeof scale === 'number' ? scale : undefined,
+    available,
+    unavailable,
+    failed,
     layerTransform: layer?.style.transform || undefined,
     cardsInDom: cards.length,
     cardsUnloaded: cards.filter(el =>
@@ -59,170 +76,136 @@ function collectProbe(view: View): ProbeFacts {
 }
 
 export default class CanvasLodPlugin extends Plugin {
-  private readonly native = new Map<
-    NativeCanvas,
-    {
-      typography: CardTypography;
-      drawings?: CanvasDrawings;
-      ink?: CanvasInk;
-      restore: () => void;
-    }
-  >();
-  private readonly unsupported = new WeakSet<View>();
-  private readonly edgeDisplays = new Map<HTMLElement, () => void>();
+  private readonly sessions = new Map<View, CanvasSession>();
+  private stopped = false;
+
+  private currentView() {
+    const workspace = this.app.workspace;
+    const view = (workspace.getMostRecentLeaf?.() ?? workspace.activeLeaf)
+      ?.view;
+    return view?.getViewType() === 'canvas' ? view : undefined;
+  }
+
+  private registerCanvasCommand(
+    id: string,
+    name: string,
+    action: (view: View) => (() => void) | undefined,
+  ) {
+    const command: Command = {
+      id,
+      name,
+      checkCallback: checking =>
+        attempt(id, () => {
+          const view = this.currentView();
+          const run = view && action(view);
+          if (!run) return false;
+          if (!checking) run();
+          return true;
+        }) ?? false,
+    };
+    attempt(id, () => this.addCommand(command));
+  }
 
   onload() {
-    if (BILINGUAL_RELEASE) setReleaseLanguage(getLanguage());
-    registerCardActions(this);
-    this.addCommand({
-      id: 'toggle-ink',
-      name: label('自由批注：在文字或画布上圈画', 'Draw on text or canvas'),
-      checkCallback: checking => {
-        const view = this.app.workspace.getMostRecentLeaf()?.view as
-          CanvasView | undefined;
-        if (view?.getViewType() !== 'canvas' || !isNativeCanvas(view.canvas))
-          return false;
-        const ink = this.native.get(view.canvas)?.ink;
-        if (!ink) return false;
-        if (!checking) ink.toggle();
-        return true;
+    this.stopped = false;
+    if (BILINGUAL_RELEASE)
+      setReleaseLanguage(attempt('language', () => getLanguage()) ?? 'en');
+    attempt('card actions', () => registerCardActions(this));
+    this.registerCanvasCommand(
+      'toggle-ink',
+      label('自由批注：在文字或画布上圈画', 'Draw on text or canvas'),
+      view => {
+        const ink = this.sessions.get(view)?.ink;
+        return ink && (() => ink.toggle());
       },
-    });
-    this.addCommand({
-      id: 'draw-here',
-      name: label('在这里画图（Excalidraw）', 'Draw here with Excalidraw'),
-      checkCallback: checking => {
-        const view = this.app.workspace.getMostRecentLeaf()?.view as
-          CanvasView | undefined;
-        if (view?.getViewType() !== 'canvas' || !isNativeCanvas(view.canvas))
-          return false;
-        const drawings = this.native.get(view.canvas)?.drawings;
-        if (!drawings) return false;
-        if (!checking) void drawings.start();
-        return true;
-      },
-    });
-
-    this.addCommand({
-      id: 'probe-canvas',
-      name: label(
-        '检查当前画布（复制报告到剪贴板）',
-        'Probe the open canvas (copies a report to the clipboard)',
-        'Probe the open canvas (copies a report to the clipboard)',
-      ),
-      callback: () => this.probe(),
-    });
-
-    this.addCommand({
-      id: 'zoom-to-readable-text',
-      name: label('整体放大到可读字号', 'Zoom to a readable text size'),
-      checkCallback: checking => {
-        const view = this.app.workspace.getMostRecentLeaf()?.view as
-          CanvasView | undefined;
-        if (view?.getViewType() !== 'canvas' || !canZoom(view.canvas))
-          return false;
-        if (!checking) zoomToReadableText(view.canvas, baseFontPx());
-        return true;
-      },
-    });
-
-    this.app.workspace.onLayoutReady(() => this.syncViews());
-    this.registerEvent(
-      this.app.workspace.on('layout-change', () => this.syncViews()),
     );
-    // The text size or theme changed: measure the note text size again.
-    this.registerEvent(
-      this.app.workspace.on('css-change', () => {
-        cachedBaseFontPx = undefined;
-        for (const {typography} of this.native.values()) typography.refresh();
+    this.registerCanvasCommand(
+      'draw-here',
+      label('在这里画图（Excalidraw）', 'Draw here with Excalidraw'),
+      view => {
+        const drawings = this.sessions.get(view)?.drawings;
+        return drawings && (() => void drawings.start());
+      },
+    );
+    this.registerCanvasCommand(
+      'zoom-to-readable-text',
+      label('整体放大到可读字号', 'Zoom to a readable text size'),
+      view => {
+        const canvas = canvasOf(view);
+        return canZoom(canvas)
+          ? () => zoomToReadableText(canvas, baseFontPx())
+          : undefined;
+      },
+    );
+    attempt('probe', () =>
+      this.addCommand({
+        id: 'probe-canvas',
+        name: label(
+          '检查当前画布（复制报告到剪贴板）',
+          'Probe the open canvas (copies a report to the clipboard)',
+          'Probe the open canvas (copies a report to the clipboard)',
+        ),
+        callback: () => this.probe(),
       }),
     );
-    this.registerEvent(
-      this.app.workspace.on('active-leaf-change', () => this.syncViews()),
+
+    const workspace = this.app.workspace;
+    const sync = () => {
+      if (!this.stopped) attempt('canvas views', () => this.syncViews());
+    };
+    attempt('layout ready', () => workspace.onLayoutReady(sync));
+    attempt('layout change', () =>
+      this.registerEvent(workspace.on('layout-change', sync)),
     );
-    this.registerEvent(
-      this.app.workspace.on('file-open', () => this.syncViews()),
+    attempt('active leaf', () =>
+      this.registerEvent(workspace.on('active-leaf-change', sync)),
+    );
+    attempt('file open', () =>
+      this.registerEvent(workspace.on('file-open', sync)),
+    );
+    attempt('theme', () =>
+      this.registerEvent(
+        workspace.on('css-change', () => {
+          cachedBaseFontPx = undefined;
+          for (const session of this.sessions.values())
+            attempt('typography', () => session.typography?.refresh());
+        }),
+      ),
     );
   }
 
   onunload() {
-    for (const {restore, typography, drawings, ink} of this.native.values()) {
-      ink?.destroy();
-      drawings?.destroy();
-      typography.destroy();
-      restore();
-    }
-    this.native.clear();
-    for (const stop of this.edgeDisplays.values()) stop();
-    this.edgeDisplays.clear();
+    this.stopped = true;
+    for (const session of this.sessions.values()) session.destroy();
+    this.sessions.clear();
   }
 
-  /** Attaches to new canvas views, detaches from closed ones. */
   private syncViews() {
-    const open = new Set<View>(
+    const open = new Set(
       this.app.workspace.getLeavesOfType('canvas').map(l => l.view),
     );
-    const layers = new Set<HTMLElement>();
+    for (const [view, session] of this.sessions) {
+      if (open.has(view)) continue;
+      this.sessions.delete(view);
+      session.destroy();
+    }
     for (const view of open) {
-      const layer = view.containerEl.querySelector<HTMLElement>('.canvas');
-      if (!layer) continue;
-      layers.add(layer);
-      if (!this.edgeDisplays.has(layer))
-        this.edgeDisplays.set(layer, installEdgeDisplay(layer));
-    }
-    for (const [layer, stop] of this.edgeDisplays) {
-      if (!layers.has(layer)) {
-        stop();
-        this.edgeDisplays.delete(layer);
-      }
-    }
-    const canvases = new Set(
-      [...open].map(view => (view as CanvasView).canvas),
-    );
-    for (const [canvas, {restore, typography, drawings, ink}] of this.native) {
-      if (!canvases.has(canvas)) {
-        ink?.destroy();
-        drawings?.destroy();
-        typography.destroy();
-        restore();
-        this.native.delete(canvas);
-      }
-    }
-
-    for (const view of open) {
-      const {canvas} = view as CanvasView;
-      if (!canvas) continue;
-      if (isNativeCanvas(canvas)) {
-        if (this.native.has(canvas)) continue;
-        const restore = keepNativeContent(canvas);
-        if (restore) {
-          this.native.set(canvas, {
-            restore,
-            ink: supportsInk(canvas) ? new CanvasInk(canvas) : undefined,
-            drawings: supportsDrawing(canvas)
-              ? new CanvasDrawings(this.app, view as FileView, canvas)
-              : undefined,
-            typography: new CardTypography(canvas),
-          });
-          continue;
-        }
-      }
-      if (!this.unsupported.has(view)) {
-        this.unsupported.add(view);
-        new Notice(
-          label(
-            'Canvas in Flow：此版本的 Canvas 无法启用等比缩放，当前使用 Obsidian 的默认显示。',
-            'Canvas in Flow: This version of Canvas uses the default Obsidian zoom.',
-          ),
-        );
-      }
+      attempt('canvas view', () => {
+        const host = getHost(view);
+        const session = this.sessions.get(view);
+        if (session?.matches(host)) return session.retryMissing();
+        this.sessions.delete(view);
+        session?.destroy();
+        if (host.layer || host.canvas)
+          this.sessions.set(view, new CanvasSession(this.app, view, host));
+      });
     }
   }
 
   /** Copies a readable report about the open canvas to the clipboard. */
   private async probe() {
-    const view: View | undefined = this.app.workspace.getMostRecentLeaf()?.view;
-    if (!view || view.getViewType() !== 'canvas') {
+    const view = this.currentView();
+    if (!view) {
       new Notice(
         label(
           'Canvas in Flow：先打开一个 canvas。',
@@ -231,9 +214,13 @@ export default class CanvasLodPlugin extends Plugin {
       );
       return;
     }
-    const text = formatProbe(collectProbe(view));
+    const text = formatProbe(collectProbe(view, this.sessions.get(view)));
     console.log(`[canvas-lod]\n${text}`);
-    await navigator.clipboard.writeText(text);
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch (error) {
+      console.warn('[canvas-lod] Clipboard unavailable', error);
+    }
     new Notice(text, 8000);
   }
 }

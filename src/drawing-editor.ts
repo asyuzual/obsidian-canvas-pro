@@ -1,4 +1,5 @@
 import {label} from './language';
+import {attempt, Cleanup} from './lifecycle';
 import {WorkspaceSplit} from 'obsidian';
 import type {App, TFile, View, Workspace, WorkspaceLeaf} from 'obsidian';
 
@@ -24,11 +25,24 @@ export interface DrawingEditor {
   close(dispose?: boolean): Promise<void>;
 }
 
+// Check the bridge before asking Excalidraw to create a file. Existing
+// drawings can still be opened if its separate creation API is unavailable.
+export function supportsDrawingEditor(app: App, leaf: WorkspaceLeaf) {
+  return (
+    typeof EmbeddedSplit === 'function' &&
+    typeof app.workspace.createLeafInParent === 'function' &&
+    typeof leaf?.getRoot === 'function' &&
+    typeof leaf.getContainer === 'function' &&
+    typeof app.vault.getAbstractFileByPath === 'function'
+  );
+}
+
 export async function mountDrawingEditor(
   app: App,
   canvasLeaf: WorkspaceLeaf,
   host: HTMLElement,
   file: TFile,
+  panel: Cleanup,
 ): Promise<DrawingEditor> {
   if (editing.has(file))
     throw new Error(
@@ -38,31 +52,31 @@ export async function mountDrawingEditor(
       ),
     );
   const {workspace, vault} = app;
-  const split = new EmbeddedSplit(workspace, 'vertical');
-  split.getRoot = () => canvasLeaf.getRoot();
-  split.getContainer = () => canvasLeaf.getContainer();
-  split.containerEl.classList.add('mod-visible', 'canvas-lod-drawing-split');
-  host.appendChild(split.containerEl);
+  const resources = new Cleanup();
+  // A canvas can close while the leaf is still waiting for Excalidraw.
+  // Once mounted, only close() may detach the leaf, after attempting save.
+  let mounted = false;
+  panel.add(() => {
+    if (!mounted) resources.dispose();
+  });
   editing.add(file);
-  let leaf: WorkspaceLeaf | undefined;
-
-  function detach() {
-    if (
-      leaf &&
-      workspace.activeLeaf === leaf &&
-      canvasLeaf.view.containerEl.isConnected
-    )
-      workspace.setActiveLeaf(canvasLeaf, {focus: false});
-    try {
-      leaf?.detach();
-    } finally {
-      split.containerEl.remove();
-      editing.delete(file);
-    }
-  }
-
+  resources.add(() => editing.delete(file));
   try {
-    leaf = workspace.createLeafInParent(split, 0);
+    const split = new EmbeddedSplit(workspace, 'vertical');
+    resources.add(() => split.containerEl.remove());
+    split.getRoot = () => canvasLeaf.getRoot();
+    split.getContainer = () => canvasLeaf.getContainer();
+    split.containerEl.classList.add('mod-visible', 'canvas-lod-drawing-split');
+    host.appendChild(split.containerEl);
+    const leaf = workspace.createLeafInParent(split, 0);
+    resources.add(() => leaf.detach());
+    resources.add(() => {
+      if (
+        workspace.activeLeaf === leaf &&
+        canvasLeaf.view.containerEl.isConnected
+      )
+        workspace.setActiveLeaf(canvasLeaf, {focus: false});
+    });
     await leaf.setViewState(
       {
         type: 'excalidraw',
@@ -71,11 +85,12 @@ export async function mountDrawingEditor(
       },
       {history: false, focus: false},
     );
-    await leaf.loadIfDeferred();
+    if (host.isConnected && typeof leaf.loadIfDeferred === 'function')
+      await leaf.loadIfDeferred();
     const view = leaf.view as EditingView;
     const win = host.ownerDocument.defaultView!;
     const deadline = Date.now() + 20000;
-    while (!view.isLoaded || !view.excalidrawAPI) {
+    while (true) {
       if (
         !host.isConnected ||
         leaf.view !== view ||
@@ -88,35 +103,44 @@ export async function mountDrawingEditor(
             'The Excalidraw editor is not ready yet.',
           ),
         );
+      if (view.isLoaded !== false && view.excalidrawAPI) break;
       await new Promise<void>(resolve => win.setTimeout(resolve, 50));
     }
-    if (!view.saveWithOutcome && !view.save)
+    if (
+      typeof view.saveWithOutcome !== 'function' &&
+      typeof view.save !== 'function'
+    )
       throw new Error(
         label(
           '当前 Excalidraw 版本未提供绘图保存接口。',
           'This version of Excalidraw does not support saving drawings here.',
         ),
       );
-    view.excalidrawAPI.setActiveTool({type: 'freedraw'});
+    attempt('Excalidraw default tool', () =>
+      view.excalidrawAPI?.setActiveTool?.({type: 'freedraw'}),
+    );
 
     // Detached leaves are absent from getLeavesOfType(). Forward external
     // changes to the same scene merge used by the normal Excalidraw view.
-    const ref = vault.on('modify', changed => {
-      if (changed === file && !view.consumeOwnWriteReloadSuppression?.())
-        view.requestExternalSynchronization?.(file);
-    });
+    if (typeof view.requestExternalSynchronization === 'function') {
+      const ref = vault.on('modify', changed => {
+        if (changed !== file) return;
+        attempt('Excalidraw synchronization', () => {
+          if (!view.consumeOwnWriteReloadSuppression?.())
+            view.requestExternalSynchronization?.(file);
+        });
+      });
+      resources.add(() => vault.offref(ref));
+    }
+    mounted = true;
     let closing: Promise<void> | undefined;
     let disposing = false;
-    const release = () => {
-      vault.offref(ref);
-      detach();
-    };
     return {
       close(dispose = false) {
         disposing ||= dispose;
         return (closing ??= (async () => {
           if (vault.getAbstractFileByPath(file.path) === file) {
-            if (view.saveWithOutcome) {
+            if (typeof view.saveWithOutcome === 'function') {
               const {status} = await view.saveWithOutcome();
               if (
                 status !== 'persisted' &&
@@ -133,16 +157,16 @@ export async function mountDrawingEditor(
               await view.save!();
             }
           }
-          release();
+          resources.dispose();
         })().catch(error => {
-          if (disposing) release();
+          if (disposing) resources.dispose();
           else closing = undefined;
           throw error;
         }));
       },
     };
   } catch (error) {
-    detach();
+    resources.dispose();
     throw error;
   }
 }

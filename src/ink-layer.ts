@@ -1,3 +1,4 @@
+import {attempt, Cleanup} from './lifecycle';
 import type {InkStroke} from './ink-store';
 import {CardInkText} from './card-ink-text';
 import {cardPreview} from './native-zoom';
@@ -109,7 +110,8 @@ class Surface {
 }
 
 class CardSurface extends Surface {
-  private readonly text: CardInkText;
+  private readonly text?: CardInkText;
+  private readonly cleanup = new Cleanup();
   private strokes: readonly InkStroke[] = [];
   // Keep measured decisions while a locked board or another pane defers saving.
   private readonly checked = new Map<string, TextAnchor | null>();
@@ -120,12 +122,28 @@ class CardSurface extends Surface {
     private bind: (matches: ReadonlyMap<string, TextAnchor | null>) => void,
   ) {
     super(parent, false);
-    this.text = new CardInkText(node, this.group, () => this.render(true));
-    node.addEventListener('scroll', this.retryVisible, true);
+    this.cleanup.add(() => super.destroy());
+    try {
+      // A change to the preview/editor DOM should not disable freehand ink.
+      this.text = attempt(
+        'ink text layout',
+        () => new CardInkText(node, this.group, () => this.render(true)),
+      );
+      if (this.text) {
+        this.cleanup.add(() => this.text?.destroy());
+        node.addEventListener('scroll', this.retryVisible, true);
+        this.cleanup.add(() =>
+          node.removeEventListener('scroll', this.retryVisible, true),
+        );
+      }
+    } catch (error) {
+      this.destroy();
+      throw error;
+    }
   }
 
   capture(points: Point[]) {
-    return this.text.layout()?.capture(points);
+    return this.text?.layout()?.capture(points);
   }
 
   override show(strokes: readonly InkStroke[]) {
@@ -174,6 +192,7 @@ class CardSurface extends Surface {
     let measured = false;
     if (reflow) this.hasDeferred = false;
     this.paint(this.strokes, reflow, (stroke, previous) => {
+      if (!this.text) return [stroke.points];
       if (
         !stroke.textAnchor &&
         (stroke.underlineChecked !== undefined ||
@@ -204,9 +223,7 @@ class CardSurface extends Surface {
   }
 
   override destroy() {
-    this.node.removeEventListener('scroll', this.retryVisible, true);
-    this.text.destroy();
-    super.destroy();
+    this.cleanup.dispose();
   }
 }
 
@@ -231,7 +248,7 @@ export class InkLayer {
   private readonly cards = new Map<string, CardSurface>();
   private readonly groups = new Map<Anchor, InkStroke[]>();
   private marked = new WeakMap<Node, string>();
-  private readonly observer: MutationObserver;
+  private readonly cleanup = new Cleanup();
   private live: {
     stroke: InkStroke;
     el: SVGPolylineElement;
@@ -244,23 +261,30 @@ export class InkLayer {
   ) {
     const layer = canvas.canvasEl;
     this.world = new Surface(layer, true);
-    // Canvas detaches offscreen nodes. Mount just the marked cards that
-    // return to the layer, without rebuilding the world's other paths.
-    this.observer = new layer.ownerDocument.defaultView!.MutationObserver(
-      records => {
-        const changed = new Set<string>();
-        for (const record of records) {
-          for (const list of [record.removedNodes, record.addedNodes]) {
-            list.forEach(node => {
-              const id = this.marked.get(node);
-              if (id !== undefined) changed.add(id);
-            });
+    this.cleanup.add(() => this.world.destroy());
+    try {
+      // Canvas detaches offscreen nodes. Mount just the marked cards that
+      // return to the layer, without rebuilding the world's other paths.
+      const observer = new layer.ownerDocument.defaultView!.MutationObserver(
+        records => {
+          const changed = new Set<string>();
+          for (const record of records) {
+            for (const list of [record.removedNodes, record.addedNodes]) {
+              list.forEach(node => {
+                const id = this.marked.get(node);
+                if (id !== undefined) changed.add(id);
+              });
+            }
           }
-        }
-        for (const id of changed) this.syncCard(id);
-      },
-    );
-    this.observer.observe(layer, {childList: true});
+          for (const id of changed) this.syncCard(id);
+        },
+      );
+      this.cleanup.add(() => observer.disconnect());
+      observer.observe(layer, {childList: true});
+    } catch (error) {
+      this.destroy();
+      throw error;
+    }
   }
 
   get scale(): number {
@@ -409,8 +433,7 @@ export class InkLayer {
   }
 
   destroy() {
-    this.observer.disconnect();
-    this.world.destroy();
+    this.cleanup.dispose();
     for (const surface of this.cards.values()) surface.destroy();
     this.cards.clear();
   }

@@ -7,6 +7,7 @@ if (mode === "test") {
   await esbuild.build({
     entryPoints: [
       "src/card-actions.test.ts",
+      "src/lifecycle.test.ts",
       "src/probe.test.ts",
       "src/viewport.test.ts",
       "src/native-zoom.test.ts",
