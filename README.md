@@ -2,11 +2,26 @@
 
 Read, edit, and draw on the same Obsidian canvas. Zoom out to see how your cards fit together, then zoom back in and pick up the sentence you were writing. You can draw right on the text, and your marks follow the words as you edit.
 
-**[New in 0.0.7](https://github.com/menomemo/obsidian-canvas-in-flow/releases/tag/0.0.7)** · Add sticky notes, focus with Zen and turn selected text into highlights, linked excerpts or margin notes. Cover your highlights to practice recalling them on the canvas.
-
 | The board at 21% zoom | The selected card up close |
 | --- | --- |
 | ![Connected lecture notes with the middle card selected](docs/screenshots/board-overview.png) | ![The selected card enlarged for reading, with its original paragraphs and an incoming arrow](docs/screenshots/card-close-up.png) |
+
+## What's new in 0.0.7
+
+- **[Sticky notes](#add-a-sticky-note)** — Drag the folded-corner icon from the bottom toolbar onto the canvas. Pick a paper color from the card palette.
+- **[Transparent cards](#make-card-backgrounds-transparent)** — Select one or more cards and click the dashed square to hide their borders and backgrounds. Click again to restore them.
+- **[Zen](#focus-with-zen)** — Focus on selected cards and their neighbors. Clicking empty space ends editing and keeps Zen on. Press `Esc` or `Enter` outside the editor to leave.
+- **[Text selection tools](#work-with-a-selection)** — Select text while editing to highlight it, turn it into a linked quote card, or leave a margin note.
+- **[Active Recall](#review-highlights-in-place)** — Cover highlights on the canvas and click to reveal each answer. Use the book icon for Smart review, which schedules practice locally with FSRS.
+
+### Fixes
+
+- If a margin note changes elsewhere, your draft stays open so you can copy it.
+- Selecting across two highlights no longer merges them into one review item.
+- Review stays on your selected cards after an undo. Pressing `Esc` in a sidebar input leaves the review open.
+- If the original Excalidraw file disappears during a save, the plugin tries to save a recovery copy when the editor is forced to close.
+
+[Release notes and downloads](https://github.com/menomemo/obsidian-canvas-in-flow/releases/tag/0.0.7) · [All changes since 0.0.6](https://github.com/menomemo/obsidian-canvas-in-flow/compare/0.0.6...0.0.7)
 
 ## Try it on one card
 
@@ -68,7 +83,7 @@ Canvas in Flow checks each feature separately on every open canvas. If proportio
 
 When you move or resize a card, Canvas in Flow no longer scans the whole board for ink on each save. If you duplicate three cards, the plugin checks just those three copies for annotations.
 
-**Make card backgrounds transparent**
+## Make card backgrounds transparent
 
 Select one or more cards and click the **dashed square** next to the color palette on the floating toolbar. The button lights up when the cards have transparent backgrounds. Click it again to restore the original colors and borders. Click an empty spot to clear the selection outline.
 
@@ -76,7 +91,7 @@ The right-click menu also offers **Hide border and background** and **Restore bo
 
 Canvas in Flow saves this choice on each card in the canvas file. Group outlines and connections stay visible. You can assign a hotkey to **Toggle borders and backgrounds on selected cards**.
 
-**Copy and duplicate cards**
+## Copy and duplicate cards
 
 To try a different layout without moving the originals, press Esc to stop drawing or editing text, then select your cards.
 
