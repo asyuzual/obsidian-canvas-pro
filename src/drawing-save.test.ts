@@ -158,6 +158,49 @@ void test('forced joins freeze strokes and images once, even across failed recov
     ),
   ));
 
+void test('a late save success cannot discard a drawing deleted or replaced during the write', () =>
+  check(
+    fc.asyncProperty(
+      success,
+      fc.boolean(),
+      fc.boolean(),
+      fc.boolean(),
+      async (status, legacy, missing, forced) => {
+        const {close, file, vault, view, log, copies, scene} = setup();
+        let finish!: () => void;
+        const saving = new Promise<void>(resolve => {
+          finish = resolve;
+        });
+        const write = () => {
+          log.push('save');
+          return saving;
+        };
+        if (legacy) {
+          delete view.saveWithOutcome;
+          view.save = write;
+        } else {
+          view.saveWithOutcome = async () => {
+            await write();
+            return {status};
+          };
+        }
+        const click = close();
+        assert.deepEqual(log, ['save']);
+        vault.getAbstractFileByPath = () => (missing ? null : {...file});
+        if (forced) assert.equal(close(true), click);
+        finish();
+        if (!forced) {
+          await assert.rejects(click);
+          assert.deepEqual(log, ['save']);
+          return;
+        }
+        assert.ok(await click);
+        assert.deepEqual(log, ['save', 'snapshot', 'copy', 'detach']);
+        assert.deepEqual(JSON.parse(copies[0]).elements, scene.elements);
+      },
+    ),
+  ));
+
 void test('deleted or replaced originals cannot be saved, even on an immediate forced join', () =>
   check(
     fc.asyncProperty(

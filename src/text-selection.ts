@@ -97,6 +97,7 @@ export function installTextTools(canvas: unknown) {
       board.nodes.get(source.id) !== source ||
       !source.isEditing ||
       source.child?.editor !== editor ||
+      source.child.editor.cm?.state?.readOnly ||
       editor.getSelection() !== text ||
       !board.selection.has(source) ||
       editor.listSelections().length !== 1

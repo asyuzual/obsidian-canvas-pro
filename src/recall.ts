@@ -2,7 +2,7 @@ import {Notice} from 'obsidian';
 import {label} from './language';
 import {Cleanup, attempt} from './lifecycle';
 import {reviewBar} from './recall-bar';
-import {scope, addHighlights} from './recall-items';
+import {scope, addHighlights, isReviewKey, reviewCards} from './recall-items';
 import type {RecallBoard} from './recall-items';
 import type {RecallMemory} from './recall-memory';
 import {toolButton} from './tool-button';
@@ -28,11 +28,11 @@ function begin(
   due: boolean,
   stop: (focusCanvas?: boolean) => void,
   cleanup: Cleanup,
+  selection: ReadonlySet<string> | null = scope(board),
 ) {
   const {canvasEl: layer, wrapperEl: wrapper} = board;
   const file = board.view.file;
   const win = wrapper.ownerDocument.defaultView!;
-  const selection = scope(board);
   const shown = new Set<string>();
   const answered = new Set<string>();
   const marks = new Map<HTMLElement, string>();
@@ -134,35 +134,23 @@ function begin(
 
   // The host detaches offscreen cards and reuses their DOM. Retain this
   // round's answers by prompt ID and release detached elements immediately.
-  const owners = new WeakMap<Element, ReturnType<typeof board.nodes.get>>();
-  function index() {
-    for (const node of board.nodes.values())
-      if (node.nodeEl && (!selection || selection.has(node.id)))
-        owners.set(node.nodeEl, node);
-  }
-  index();
-  function addCard(el: HTMLElement) {
-    const node = owners.get(el);
-    if (
-      !node ||
-      board.nodes.get(node.id) !== node ||
-      el.parentElement !== layer
-    )
-      return;
-    addHighlights(node, file?.path ?? '', (mark, key) => {
-      hasHighlights = true;
-      if (due && !answered.has(key) && !memory.due(key)) return;
-      mark.classList.add(CLOZE);
-      mark.setAttribute('role', 'button');
-      mark.tabIndex = 0;
-      marks.set(mark, key);
-    });
+  const cards = reviewCards(board, selection);
+  function addCards(elements: Iterable<HTMLElement>) {
+    for (const node of cards(elements)) {
+      addHighlights(node, file?.path ?? '', (mark, key) => {
+        hasHighlights = true;
+        if (due && !answered.has(key) && !memory.due(key)) return;
+        mark.classList.add(CLOZE);
+        mark.setAttribute('role', 'button');
+        mark.tabIndex = 0;
+        marks.set(mark, key);
+      });
+    }
   }
   const nodes = '.canvas-node';
-  for (const el of Array.from(
-    layer.querySelectorAll<HTMLElement>(':scope > ' + nodes),
-  ))
-    addCard(el);
+  addCards(
+    Array.from(layer.querySelectorAll<HTMLElement>(':scope > ' + nodes)),
+  );
   if (!marks.size) {
     new Notice(
       hasHighlights
@@ -188,17 +176,12 @@ function begin(
   win.addEventListener(
     'keydown',
     event => {
-      if (
-        event.isComposing ||
-        wrapper.ownerDocument.querySelector('.modal-container, .menu')
-      )
-        return;
+      if (!isReviewKey(wrapper, event)) return;
       if (event.key === 'Escape') {
         event.preventDefault();
         event.stopImmediatePropagation();
         stop(true);
-      } else if (!event.repeat && (event.key === 'Enter' || event.key === ' '))
-        reveal(event);
+      } else reveal(event);
     },
     options,
   );
@@ -242,8 +225,7 @@ function begin(
         marks.delete(mark);
       }
     }
-    if (!selection && Array.from(changed).some(el => !owners.has(el))) index();
-    for (const el of changed) addCard(el);
+    addCards(changed);
     render();
   });
   cleanup.add(() => observer.disconnect());
@@ -283,7 +265,7 @@ export function installRecall(value: unknown, memory: RecallMemory) {
     if (focusCanvas && wrapper.isConnected)
       wrapper.focus({preventScroll: true});
   };
-  const toggle = (due = false) => {
+  const toggle = (due = false, selection?: ReadonlySet<string> | null) => {
     request++;
     if (round) return stop(true);
     if (
@@ -298,7 +280,7 @@ export function installRecall(value: unknown, memory: RecallMemory) {
     round = new Cleanup();
     button?.setAttribute('aria-pressed', 'true');
     try {
-      begin(board, memory, due, stop, round);
+      begin(board, memory, due, stop, round, selection);
     } catch (err) {
       stop();
       throw err;
@@ -310,8 +292,11 @@ export function installRecall(value: unknown, memory: RecallMemory) {
     if (round) return stop(true);
     const token = ++request;
     const file = board.view.file;
+    const selection = attempt('review scope', () => scope(board));
+    if (selection === undefined) return;
     void memory.flush().then(() => {
-      if (token === request && board.view.file === file) toggle(true);
+      if (token === request && board.view.file === file)
+        toggle(true, selection);
     });
   };
   const menu = wrapper.querySelector<HTMLElement>('.canvas-card-menu');

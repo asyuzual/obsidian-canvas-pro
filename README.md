@@ -2,6 +2,8 @@
 
 Read, edit, and draw on the same Obsidian canvas. Zoom out to see how your cards fit together, then zoom back in and pick up the sentence you were writing. You can draw right on the text, and your marks follow the words as you edit.
 
+**[New in 0.0.7](https://github.com/menomemo/obsidian-canvas-in-flow/releases/tag/0.0.7)** · Add sticky notes, focus with Zen and turn selected text into highlights, linked excerpts or margin notes. Cover your highlights to practice recalling them on the canvas.
+
 | The board at 21% zoom | The selected card up close |
 | --- | --- |
 | ![Connected lecture notes with the middle card selected](docs/screenshots/board-overview.png) | ![The selected card enlarged for reading, with its original paragraphs and an incoming arrow](docs/screenshots/card-close-up.png) |
@@ -30,7 +32,7 @@ Double-click a text card, sticky note or Markdown file card to edit it, then sel
 
 - The highlighter adds or removes `==` around the selection. A file card edits its linked Markdown file.
 - The quotation marks copy the selection into a new card with a two-way connection to the original. The quote is a snapshot.
-- The speech bubble opens a margin note. Click the checkmark or click away to save. Esc cancels. Reopen saved notes from the small bubble inside the card. The quote and comment are stored on that card in the canvas file.
+- The speech bubble opens a margin note. Click the checkmark or click away to save. Esc cancels. Reopen saved notes from the small bubble inside the card. The quote and comment are stored on that card in the canvas file. If the note changes elsewhere while you edit it, your draft stays open so you can copy it before reopening the updated note.
 
 ## Review highlights in place
 
@@ -58,7 +60,7 @@ Zoom out and each card keeps its layout, including headings, lists, links, and i
 
 When the whole board fits on screen but the text is too small, open the command palette and run **Zoom to a readable text size**. It zooms the view around its center, keeping the spacing between cards.
 
-**[New in 0.0.6](https://github.com/menomemo/obsidian-canvas-in-flow/releases/tag/0.0.6) · Independent Canvas features**
+**Independent Canvas features**
 
 Canvas in Flow checks each feature separately on every open canvas. If proportional zoom can't start, Obsidian uses its default zoom and you can keep drawing on cards. **Copy card** also works independently of **Duplicate**, so you can still copy a card to another canvas when duplication is unavailable.
 

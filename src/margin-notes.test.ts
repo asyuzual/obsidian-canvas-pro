@@ -54,16 +54,35 @@ void test('adding, editing and deleting a margin note preserves all other card d
         });
         calls.length = 0;
         const edit = {...note, text: note.text + '!'};
-        assert.ok(saveMarginNote(board, 'a', edit));
+        assert.ok(saveMarginNote(board, 'a', edit, note));
         assert.deepEqual(calls.splice(0), ['flush', 'set', 'save', 'flush']);
         assert.deepEqual(getMarginNotes(node), [{...edit, extra: 1}, second]);
-        assert.ok(saveMarginNote(board, 'a', {...edit, text: ' '}));
+        assert.ok(saveMarginNote(board, 'a', {...edit, text: ' '}, edit));
         assert.deepEqual(getMarginNotes(node), [second]);
-        assert.ok(saveMarginNote(board, 'a', {...sample, text: ''}));
+        assert.ok(saveMarginNote(board, 'a', {...sample, text: ''}, sample));
         assert.deepEqual(node.getData(), {...before, color: '4'});
         assert.deepEqual(first.canvasLodMarginNotes, [note]);
       },
     ),
+  ));
+
+void test('stale edits and deletes cannot replace or recreate a changed note', () =>
+  check(
+    fc.property(fc.string(), fc.boolean(), (external, remove) => {
+      const draft = {...sample, text: remove ? '' : 'draft'};
+      for (const notes of [
+        [],
+        [{...sample, text: sample.text + '!' + external}],
+        [{...sample, quote: sample.quote + '!' + external}],
+      ]) {
+        const data = {type: 'text', canvasLodMarginNotes: notes};
+        const {board, node, calls} = fixture(data);
+        assert.ok(!saveMarginNote(board, 'a', draft, sample));
+        if (notes.length) assert.ok(!saveMarginNote(board, 'a', draft));
+        assert.equal(node.getData(), data);
+        assert.deepEqual(calls, []);
+      }
+    }),
   ));
 
 void test('unsupported or ambiguous data never becomes an empty writable list', () => {

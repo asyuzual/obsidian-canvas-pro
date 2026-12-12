@@ -41,7 +41,8 @@ export function installMarginPanel(board: TextBoard) {
     index: number,
     fresh = false,
   ) {
-    close?.();
+    // A failed click-away save leaves the previous draft open.
+    if (close || !notes[index]) return;
     const file = board.view?.file;
     const note = notes[index];
     const panel = host.createDiv({
@@ -71,15 +72,20 @@ export function installMarginPanel(board: TextBoard) {
       if (
         file !== board.view?.file ||
         board.nodes.get(source.id) !== source ||
-        !saveMarginNote(board, source.id, {
-          ...note,
-          text: remove ? '' : input.value,
-        })
+        !saveMarginNote(
+          board,
+          source.id,
+          {
+            ...note,
+            text: remove ? '' : input.value,
+          },
+          fresh ? undefined : note,
+        )
       ) {
         new Notice(
           label(
-            '边注未保存，请检查卡片或画布锁定状态。',
-            'Could not save this margin note. Check the card and canvas lock.',
+            '边注未保存，内容可能已变更或画布已锁定。关闭前请复制草稿。',
+            'The note may have changed or the canvas may be locked. Copy your draft before closing.',
           ),
         );
         return false;
@@ -92,12 +98,16 @@ export function installMarginPanel(board: TextBoard) {
     };
     if (!fresh && notes.length > 1) {
       function move(delta: number) {
-        if (save())
-          open(
-            source,
-            getMarginNotes(source),
-            (index + delta + notes.length) % notes.length,
-          );
+        if (!save()) return;
+        const latest = getMarginNotes(source);
+        const at = latest.findIndex(n => n.id === note.id);
+        close?.();
+        if (!latest.length) return;
+        open(
+          source,
+          latest,
+          at < 0 ? 0 : (at + delta + latest.length) % latest.length,
+        );
       }
       iconButton(
         actions,
@@ -149,7 +159,11 @@ export function installMarginPanel(board: TextBoard) {
     doc.addEventListener(
       'pointerdown',
       e => {
-        if (!panel.contains(e.target as Node) && save()) close?.();
+        if (panel.contains(e.target as Node)) return;
+        if (save()) return close?.();
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        input.focus({preventScroll: true});
       },
       {capture: true, signal: events.signal},
     );

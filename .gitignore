@@ -5,3 +5,4 @@ test-vault/
 .DS_Store
 tsconfig.tsbuildinfo
 dist/
+/data.json

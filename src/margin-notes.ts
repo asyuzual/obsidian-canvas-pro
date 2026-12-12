@@ -59,11 +59,13 @@ export function getMarginNotes(node: unknown): MarginNote[] {
 }
 
 /** Keep the note on this particular card, including for a linked file.
- * Read at save time so other changes made while the popover was open survive. */
+ * Without a previous note this is a create. For edits and deletes the
+ * displayed note must still match, even after a sync or a local undo. */
 export function saveMarginNote(
   canvas: unknown,
   sourceId: string,
   note: MarginNote,
+  previous?: MarginNote,
 ): boolean {
   const board = canvas as Board;
   return (
@@ -82,15 +84,24 @@ export function saveMarginNote(
       if (!current) return false;
       const {data, notes} = current;
       const index = notes.findIndex(n => n.id === note.id);
+      const old = notes[index];
+      if (previous) {
+        if (
+          old?.id !== previous.id ||
+          old.quote !== previous.quote ||
+          old.text !== previous.text ||
+          note.quote !== previous.quote
+        )
+          return false;
+      } else if (old) return false;
       const updated = notes.slice();
       if (!note.text.trim()) {
         if (index < 0) return false;
         updated.splice(index, 1);
       } else if (index < 0) updated.push({...note});
       else {
-        const old = notes[index];
-        if (old.quote === note.quote && old.text === note.text) return true;
-        updated[index] = {...old, ...note};
+        if (old.text === note.text) return true;
+        updated[index] = {...old, text: note.text};
       }
       const next = {...data};
       if (updated.length) next.canvasLodMarginNotes = updated;

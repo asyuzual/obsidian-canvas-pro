@@ -60,3 +60,26 @@ void test('avoids overwriting partial highlights and empty selections', () => {
   const gap = '==A== and ==B==';
   assert.equal(highlightChange(gap, 5, gap, 10, ' and '), undefined);
 });
+
+void test('crossing the end of one highlight and the start of another never merges them', () =>
+  check(
+    fc.property(
+      fc.array(fc.constantFrom('a', '文', ' ', '🔍', '。'), {maxLength: 30}),
+      pieces => {
+        const gap = pieces.join('');
+        const left = '==first';
+        const right = 'second==';
+        const line = left + '==' + gap + '==' + right;
+        const start = left.length;
+        const end = line.length - right.length;
+        for (const offset of [0, 1, 2]) {
+          const from = start + offset;
+          const to = end - offset;
+          assert.equal(
+            highlightChange(line, from, line, to, line.slice(from, to)),
+            undefined,
+          );
+        }
+      },
+    ),
+  ));

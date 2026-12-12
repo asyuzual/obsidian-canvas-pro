@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import fc from 'fast-check';
 import {check} from './property';
-import {addHighlights, scope} from './recall-items';
+import {addHighlights, isReviewKey, reviewCards, scope} from './recall-items';
 import type {RecallBoard} from './recall-items';
 
 function card(id: string, file?: string, group = false) {
@@ -75,4 +75,75 @@ void test('a selected group keeps its original review scope after selection chan
   selection.add(other);
   assert.deepEqual(scope(board), new Set(['other']));
   assert.deepEqual(original, new Set(['group', 'child']));
+});
+
+void test('a delayed review follows remounted IDs without expanding its original scope', async () => {
+  const layer = {};
+  function mount(id: string) {
+    const note = card(id);
+    Object.assign(note.nodeEl, {parentElement: layer});
+    return note;
+  }
+  const first = mount('first');
+  const other = mount('other');
+  const selection = new Set([first]);
+  const nodes = new Map([first, other].map(n => [n.id, n]));
+  const board = {nodes, selection, canvasEl: layer} as unknown as RecallBoard;
+  const requested = scope(board);
+  selection.clear();
+  await Promise.resolve();
+  const cards = reviewCards(board, requested);
+  assert.deepEqual(cards([first.nodeEl, other.nodeEl]), [first]);
+  const replacement = mount('first');
+  nodes.set(first.id, replacement);
+  const changed = [other.nodeEl, first.nodeEl, replacement.nodeEl];
+  assert.deepEqual(cards(changed), [replacement]);
+  assert.deepEqual(reviewCards(board, null)(changed), [other, replacement]);
+  nodes.delete(first.id);
+  assert.deepEqual(cards(changed), []);
+});
+
+void test('review keys belong to this canvas and leave editing and shortcuts alone', () => {
+  const body = {closest: () => null};
+  const mark = {closest: () => null};
+  const input = {closest: () => ({})};
+  const sidebar = {closest: () => null};
+  let active = true;
+  let modal = false;
+  const doc = {
+    body,
+    activeElement: body,
+    querySelector: () => (modal ? {} : null),
+  };
+  const wrapper = {
+    ownerDocument: doc,
+    contains: (target: unknown) => target === mark || target === input,
+    closest: () => (active ? {} : null),
+  } as unknown as HTMLElement;
+  const key = (target: unknown, name: string, flags: object = {}) =>
+    isReviewKey(wrapper, {key: name, target, ...flags} as KeyboardEvent);
+  for (const name of ['Escape', 'Enter', ' ']) {
+    assert.ok(key(mark, name));
+    assert.ok(!key(input, name));
+    assert.ok(!key(sidebar, name));
+    for (const flag of [
+      'isComposing',
+      'defaultPrevented',
+      'repeat',
+      'metaKey',
+      'ctrlKey',
+      'altKey',
+      'shiftKey',
+    ])
+      assert.ok(!key(mark, name, {[flag]: true}));
+  }
+  assert.ok(!key(mark, 'Tab'));
+  assert.ok(key(body, 'Escape'));
+  doc.activeElement = sidebar;
+  assert.ok(!key(body, 'Escape'));
+  doc.activeElement = body;
+  active = false;
+  assert.ok(!key(body, 'Escape'));
+  modal = true;
+  assert.ok(!key(mark, 'Escape'));
 });

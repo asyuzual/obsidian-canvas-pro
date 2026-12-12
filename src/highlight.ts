@@ -10,15 +10,19 @@ export function highlightChange(
   const before = first.slice(0, start);
   const after = last.slice(end);
   if (!text.trim()) return;
-  const inside =
-    before.split('==').length % 2 === 0 && after.split('==').length % 2 === 0;
+  const startsInside = before.split('==').length % 2 === 0;
+  const endsInside = after.split('==').length % 2 === 0;
   if (
-    inside &&
+    startsInside &&
+    endsInside &&
     before.endsWith('==') &&
     after.startsWith('==') &&
     !text.includes('==')
   )
     return {start: start - 2, end: end + 2, text};
+  // The selected markers may close a previous highlight and open another.
+  // Only strip a pair when both boundaries are outside highlighted text.
+  if (startsInside || endsInside) return;
   const trimmed = text.trim();
   const left = text.slice(0, text.indexOf(trimmed));
   const right = text.slice(left.length + trimmed.length);
@@ -29,12 +33,7 @@ export function highlightChange(
     !trimmed.slice(2, -2).includes('==')
   )
     return {start, end, text: left + trimmed.slice(2, -2) + right};
-  if (
-    text.includes('==') ||
-    before.endsWith('=') ||
-    after.startsWith('=') ||
-    inside
-  )
+  if (text.includes('==') || before.endsWith('=') || after.startsWith('='))
     return;
   return {start, end, text: left + '==' + trimmed + '==' + right};
 }

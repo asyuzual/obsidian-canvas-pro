@@ -34,6 +34,65 @@ export function scope(board: RecallBoard) {
   return set;
 }
 
+/** Resolve cards by the IDs captured when review was requested. Canvas can
+ * replace a card and its element on undo. Reindex at most once per batch. */
+export function reviewCards(
+  board: RecallBoard,
+  selection: ReadonlySet<string> | null,
+) {
+  const owners = new WeakMap<HTMLElement, string>();
+  return (elements: Iterable<HTMLElement>) => {
+    const cards: Note[] = [];
+    let indexed = false;
+    for (const el of elements) {
+      if (el.parentElement !== board.canvasEl) continue;
+      if (!indexed && !owners.has(el)) {
+        for (const node of board.nodes.values())
+          if (node.nodeEl) owners.set(node.nodeEl, node.id);
+        indexed = true;
+      }
+      const id = owners.get(el);
+      if (id === undefined || (selection && !selection.has(id))) continue;
+      const node = board.nodes.get(id);
+      if (node?.nodeEl === el) cards.push(node);
+    }
+    return cards;
+  };
+}
+
+/** Capture before Zen without intercepting another pane's shortcuts.
+ * Hiding the grade buttons can temporarily leave focus on the body. */
+export function isReviewKey(wrapper: HTMLElement, event: KeyboardEvent) {
+  if (
+    !['Escape', 'Enter', ' '].includes(event.key) ||
+    event.defaultPrevented ||
+    event.isComposing ||
+    event.repeat ||
+    event.ctrlKey ||
+    event.metaKey ||
+    event.altKey ||
+    event.shiftKey
+  )
+    return false;
+  const target = event.target as Element | null;
+  if (
+    !target?.closest ||
+    target.closest(
+      'input, textarea, select, [contenteditable], [role="textbox"], .canvas-lod-margin-panel',
+    )
+  )
+    return false;
+  const doc = wrapper.ownerDocument;
+  const fallback =
+    target === doc.body &&
+    doc.activeElement === doc.body &&
+    wrapper.closest('.workspace-leaf.mod-active');
+  return (
+    (wrapper.contains(target) || !!fallback) &&
+    !doc.querySelector('.modal-container, .menu')
+  );
+}
+
 function plain(el: Element) {
   return (el.textContent ?? '').trim().replace(/\s+/gu, ' ');
 }

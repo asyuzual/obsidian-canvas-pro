@@ -31,7 +31,7 @@ function snapshot(view: DrawingView) {
 
 type DrawingVault = Pick<Vault, 'getAbstractFileByPath' | 'create'>;
 
-async function save(view: DrawingView, vault: DrawingVault, file: TFile) {
+function requireOriginal(vault: DrawingVault, file: TFile) {
   if (vault.getAbstractFileByPath(file.path) !== file)
     throw new Error(
       label(
@@ -39,6 +39,10 @@ async function save(view: DrawingView, vault: DrawingVault, file: TFile) {
         'The original drawing is no longer available.',
       ),
     );
+}
+
+async function save(view: DrawingView, vault: DrawingVault, file: TFile) {
+  requireOriginal(vault, file);
   if (typeof view.saveWithOutcome === 'function') {
     const {status} = await view.saveWithOutcome();
     if (
@@ -115,7 +119,14 @@ export function drawingCloser(
       }
       start = retryCopy
         ? fallback
-        : () => save(view, vault, file).then(() => complete(), fallback);
+        : () =>
+            save(view, vault, file)
+              .then(() => {
+                // A deletion or replacement can race a successful write.
+                requireOriginal(vault, file);
+                complete();
+              })
+              .catch(fallback);
     });
     if (force && frozen === undefined) {
       frozen = null;
