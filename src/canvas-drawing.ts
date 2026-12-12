@@ -1,12 +1,6 @@
+import {toolButton} from './tool-button';
 import {label} from './language';
-import {
-  Notice,
-  TFile,
-  moment,
-  parseLinktext,
-  setIcon,
-  setTooltip,
-} from 'obsidian';
+import {Notice, TFile, moment, parseLinktext} from 'obsidian';
 import type {App, FileView} from 'obsidian';
 import {mountDrawingEditor, supportsDrawingEditor} from './drawing-editor';
 import {attempt, Cleanup} from './lifecycle';
@@ -130,27 +124,14 @@ export class CanvasDrawings {
     // The command remains available when Canvas has no card toolbar.
     try {
       if (typeof canvas.cardMenuEl?.createEl !== 'function') return;
-      const button = canvas.cardMenuEl.createEl('button', {
-        cls: 'canvas-card-menu-button canvas-lod-draw clickable-icon',
-        attr: {
-          'aria-label': label(
-            '在这里画图（Excalidraw）',
-            'Draw here with Excalidraw',
-          ),
-        },
-      });
-      this.resources.add(() => button.remove());
-      setIcon(button, 'shapes');
-      setTooltip(
-        button,
+      toolButton(
+        canvas.cardMenuEl,
+        this.resources,
+        'draw',
+        'shapes',
         label('在这里画图（Excalidraw）', 'Draw here with Excalidraw'),
-        {placement: 'top'},
+        () => void this.start(),
       );
-      button.addEventListener('pointerdown', e => {
-        e.preventDefault();
-        e.stopPropagation();
-      });
-      button.addEventListener('click', () => void this.start());
     } catch (error) {
       this.resources.dispose();
       console.warn('[canvas-lod] Drawing toolbar unavailable', error);
@@ -363,6 +344,7 @@ export class CanvasDrawings {
         size.observe(parent);
       }
       // A pan or zoom elsewhere on the canvas also moves this card on screen.
+      let disposing = false;
       const canvasFile = this.view.file;
       const invalid = () =>
         this.disposed ||
@@ -371,8 +353,9 @@ export class CanvasDrawings {
         this.app.vault.getAbstractFileByPath(file.path) !== file;
       const checkTarget = () => {
         if (attempt('Drawing target', invalid) === false) return;
-        if (this.finish) void this.finish(true).catch(showError);
-        else resources.dispose();
+        if (this.finish) {
+          if (!disposing) void this.finish(true).catch(showError);
+        } else resources.dispose();
       };
       if (typeof win.MutationObserver === 'function') {
         const camera = new win.MutationObserver(records => {
@@ -399,23 +382,61 @@ export class CanvasDrawings {
         resources,
       );
       this.pending = undefined;
-      let disposing = false;
+      let retry: Notice | undefined;
+      let closing: ReturnType<typeof editor.close> | undefined;
       const close = async (dispose = false) => {
+        if (this.finish !== close) return;
         disposing ||= dispose;
         done.disabled = true;
+        host.inert = true;
+        const result = editor.close(disposing);
+        // A forced close can join (and upgrade) a pending Done click.
+        if (closing === result) return;
+        closing = result;
+        let backup: string | undefined;
         try {
-          await editor.close(dispose);
+          backup = await result;
         } catch (error) {
+          closing = undefined;
+          done.disabled = false;
           if (!disposing) {
-            done.disabled = false;
+            host.inert = false;
             throw error;
           }
-          resources.dispose();
-          this.finish = undefined;
-          this.busy = false;
+          // The canvas itself may have disappeared. Keep a reachable retry
+          // action, the live editor and its snapshot until a write succeeds.
+          if (!retry?.messageEl.isConnected) {
+            retry = new Notice(
+              label(
+                '绘图尚未保存，请在退出 Obsidian 前重试。',
+                'Drawing unsaved. Retry before quitting Obsidian.',
+              ) +
+                ' ' +
+                file.path,
+              0,
+            );
+            const button = retry.messageEl.createEl('button', {
+              text: label('重试保存', 'Retry save'),
+            });
+            button.addEventListener('click', e => {
+              e.stopPropagation();
+              void close(true).catch(showError);
+            });
+          }
           throw error;
         }
         try {
+          retry?.hide();
+          if (backup) {
+            new Notice(
+              label(
+                '原绘图保存失败，恢复副本已保存到 ',
+                'Original save failed. Recovery copy saved to ',
+              ) + backup,
+              0,
+            );
+            return;
+          }
           // Excalidraw's global refresh only visits windows with a Markdown
           // leaf. Canvas can be the only open tab in this window.
           if (panel.isConnected) {
@@ -440,14 +461,14 @@ export class CanvasDrawings {
         }
       };
       this.finish = close;
-      if (invalid()) await close(true);
+      if (invalid()) await close(true).catch(showError);
       else {
         done.disabled = false;
         done.addEventListener('click', () => void close().catch(showError));
       }
     } catch (err) {
-      resources.dispose();
       if (this.finish) await this.finish(true).catch(showError);
+      else resources.dispose();
       throw err;
     } finally {
       this.pending = undefined;

@@ -20,7 +20,10 @@ export function canZoom(value: unknown): value is ZoomableCanvas {
 
 export function readingZoomDelta(targetZoom: number, bodyPx: number): number {
   const readablePx = 12;
-  const scale = Math.min(2, readablePx / (bodyPx > 0 ? bodyPx : 16));
+  const scale = Math.min(
+    2,
+    readablePx / (Number.isFinite(bodyPx) && bodyPx > 0 ? bodyPx : 16),
+  );
   return Math.max(0, Math.log2(scale) - targetZoom);
 }
 

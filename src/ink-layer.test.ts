@@ -1,0 +1,268 @@
+import {test} from 'node:test';
+import fc from 'fast-check';
+import {check} from './property';
+import type {Point} from './text-anchor';
+import assert from 'node:assert/strict';
+import {InkLayer} from './ink-layer';
+import type {InkStroke} from './ink-store';
+
+function fixture(scale = 1) {
+  let target: HTMLElement | undefined;
+  const children: HTMLElement[] = [];
+  let probes = 0;
+  let reads = 0;
+  let scaleReads = 0;
+  let changed: (nodes: HTMLElement[]) => void;
+  const doc = {
+    defaultView: {
+      MutationObserver: class {
+        constructor(callback: MutationCallback) {
+          changed = nodes =>
+            callback(
+              [
+                {
+                  addedNodes: nodes,
+                  removedNodes: [],
+                } as unknown as MutationRecord,
+              ],
+              this as unknown as MutationObserver,
+            );
+        }
+        observe() {}
+        disconnect() {}
+      },
+    },
+    elementsFromPoint: () => {
+      probes++;
+      return target ? [target] : [];
+    },
+    createRange: () => ({
+      selectNode() {},
+      getBoundingClientRect: () => ({
+        left: -100,
+        right: 100,
+        top: -100,
+        bottom: 100,
+      }),
+    }),
+    createElementNS: (_ns: string, tag: string) => ({
+      get ownerDocument(): unknown {
+        return doc;
+      },
+      dataset: {},
+      setAttribute() {},
+      getAttribute() {
+        return null;
+      },
+      appendChild() {},
+      remove() {},
+      getScreenCTM() {
+        if (tag === 'svg') scaleReads++;
+        return {
+          a: scale,
+          d: 1,
+          inverse() {
+            return this;
+          },
+        };
+      },
+      createSVGPoint() {
+        return {
+          matrixTransform() {
+            return this;
+          },
+        };
+      },
+    }),
+  };
+  const canvasEl = {
+    ownerDocument: doc,
+    children,
+    prepend() {},
+  } as unknown as HTMLElement;
+  const nodes = new Map<string, {nodeEl: HTMLElement}>();
+  const layer = new InkLayer({canvasEl, nodes}, () => {});
+
+  const add = (
+    id: string,
+    node = {
+      parentElement: canvasEl,
+      classList: {contains: (name: string) => name === 'canvas-node'},
+      getElementsByTagName: () => ({item: () => null}),
+      closest() {
+        return this;
+      },
+      querySelector() {
+        return null;
+      },
+    } as unknown as HTMLElement,
+  ) => {
+    children.push(node);
+    nodes.set(id, {
+      get nodeEl() {
+        reads++;
+        return node;
+      },
+    });
+    return node;
+  };
+  return {
+    add,
+    layer,
+    nodes,
+    [Symbol.dispose]: () => layer.destroy(),
+    aim(node: HTMLElement) {
+      target = node;
+    },
+    notify(node: HTMLElement) {
+      changed([node]);
+    },
+    probes: () => probes,
+    reads: () => reads,
+    scaleReads: () => scaleReads,
+  };
+}
+
+void test('a sweep across unmarked cards has linear owner lookups and no scale reads', () =>
+  check(
+    fc.property(fc.integer({min: 2, max: 512}), fc.nat(128), (n, repeats) => {
+      using f = fixture();
+      const nodes = Array.from({length: n}, (_, i) => f.add(String(i)));
+      for (const [i, node] of nodes.entries()) {
+        f.aim(node);
+        assert.equal(f.layer.anchor(1, 2), String(i));
+      }
+      for (let i = 0; i < repeats; i++)
+        assert.equal(f.layer.hit(1, 2), undefined);
+      assert.ok(f.reads() <= 2 * n + repeats);
+      assert.equal(f.scaleReads(), 0);
+    }),
+  ));
+
+void test('recycled and replaced elements lose stale identities, only marked cards remount', () =>
+  check(
+    fc.property(
+      fc.uniqueArray(fc.string(), {minLength: 3, maxLength: 12}),
+      ids => {
+        using f = fixture();
+        let node = f.add(ids[0]);
+        for (const id of ids) {
+          f.nodes.clear();
+          f.add(id, node);
+          f.aim(node);
+          assert.equal(f.layer.anchor(0, 0), id);
+          const old = node;
+          node = f.add(id);
+          assert.equal(f.layer.anchor(0, 0), undefined);
+          f.aim(node);
+          assert.equal(f.layer.anchor(0, 0), id);
+          const mark: InkStroke = {
+            nodeId: id,
+            id: 'mark',
+            width: 2,
+            points: [[0, 0]],
+          };
+          f.layer.update(id, [mark]);
+          const before = f.reads();
+          f.notify(node);
+          assert.ok(f.reads() > before);
+          f.layer.update(id, []);
+          const erased = f.reads();
+          f.notify(node);
+          f.notify(old);
+          assert.equal(f.reads(), erased);
+          f.layer.show([]);
+          assert.equal(f.layer.anchor(0, 0), id);
+        }
+      },
+    ),
+  ));
+
+// Independent distance oracle using the dot product to select an endpoint
+// and the cross product for a projection in the interior of the segment.
+function touches({width, points}: InkStroke, [x, y]: Point, tolerance: number) {
+  const radius = width / 2 + tolerance;
+  return points.some(([bx, by], i) => {
+    const [ax, ay] = points[Math.max(0, i - 1)];
+    const u = bx - ax;
+    const v = by - ay;
+    const dot = u * (x - ax) + v * (y - ay);
+    if (dot <= 0) return Math.hypot(x - ax, y - ay) <= radius;
+    if (dot >= u * u + v * v) return Math.hypot(x - bx, y - by) <= radius;
+    return Math.abs(u * (y - ay) - v * (x - ax)) <= radius * Math.hypot(u, v);
+  });
+}
+
+void test('spatial filtering agrees with a reverse scan across zoom, grid edges, reordering and erasure', () => {
+  const offset = fc.integer({min: -250, max: 250});
+  const geometry = fc.array(fc.tuple(offset, offset), {
+    minLength: 1,
+    maxLength: 6,
+  });
+  return check(
+    fc.property(
+      fc.array(geometry, {minLength: 32, maxLength: 70}),
+      fc.constantFrom(0.05, 0.125, 0.5, 1, 2),
+      fc.integer({min: -50, max: 50}),
+      fc.boolean(),
+      (paths, scale, cell, overflow) => {
+        using f = fixture(scale);
+        const base = cell * 192;
+        const strokes: InkStroke[] = paths.map((path, i) => ({
+          id: String(i),
+          width: 1 + (i % 12),
+          points: path.map(([x, y]) => [x + base, y]),
+        }));
+        if (overflow) strokes[0].points.push([1e7, 0]);
+        strokes.push({...strokes[1], id: 'overlap'});
+        let reads = 0;
+        const sample = (p: Point, px = 7) => {
+          const expected = strokes
+            .slice()
+            .reverse()
+            .find(s => touches(s, p, px / scale));
+          assert.equal(f.layer.hit(p[0], p[1], px), expected);
+          assert.equal(f.scaleReads(), ++reads);
+        };
+        f.layer.show(strokes);
+        sample(strokes[1].points[0]);
+        sample([base, 0], 64 * scale);
+        sample([base - 1, -192]);
+        sample([base + 512, 512]);
+        strokes.pop();
+        strokes.reverse();
+        f.layer.update(undefined, strokes);
+        sample(strokes.at(-1)!.points[0]);
+        f.layer.show([]);
+        assert.equal(f.layer.hit(base, 0), undefined);
+      },
+    ),
+  );
+});
+
+void test('a card shields world ink, while distant cards do not force a DOM hit test', () =>
+  check(
+    fc.property(
+      fc.integer({min: -100, max: 100}),
+      fc.integer({min: 1, max: 15}),
+      (v, n) => {
+        using f = fixture();
+        const strokes: InkStroke[] = Array.from({length: 32}, (_, i) => ({
+          id: String(i),
+          points: [
+            [v, v],
+            [v + 384, v],
+          ],
+          width: 2,
+        }));
+        f.layer.show(strokes);
+        const card = f.add('first');
+        for (let i = 1; i < n; i++) f.add(String(i));
+        assert.equal(f.layer.hit(v + 384, v), strokes[31]);
+        assert.equal(f.probes(), n > 10 ? 1 : 0);
+        f.aim(card);
+        assert.equal(f.layer.hit(v, v), undefined);
+        assert.equal(f.probes(), n > 10 ? 2 : 1);
+      },
+    ),
+  ));

@@ -8,8 +8,8 @@
     "build": "tsc && node esbuild.config.mjs production",
     "build:release": "npm run build",
     "build:personal": "tsc && node esbuild.config.mjs personal",
-    "test": "node esbuild.config.mjs test && node --test test-dist/*.test.mjs",
-    "lint": "gts lint",
+    "test": "node esbuild.config.mjs test",
+    "lint": "gts lint && eslint esbuild.config.mjs tools",
     "fix": "gts fix"
   },
   "author": "menomemo",
@@ -17,9 +17,13 @@
   "devDependencies": {
     "@types/node": "^22.7.5",
     "esbuild": "^0.28.2",
+    "fast-check": "^4.11.0",
     "gts": "^7.0.0",
     "obsidian": "^1.14.4",
     "typescript": "^5.6.3"
   },
-  "private": true
+  "private": true,
+  "dependencies": {
+    "ts-fsrs": "5.4.2"
+  }
 }

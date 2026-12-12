@@ -65,26 +65,18 @@ export function formatProbe(f: ProbeFacts): string {
         '- Display: proportional card scaling',
       ),
     );
-  if (f.available?.length)
-    lines.push(
-      label(
-        `- 可用：${f.available.join('、')}`,
-        `- Available: ${f.available.join(', ')}`,
-      ),
-    );
-  if (f.unavailable?.length)
-    lines.push(
-      label(
-        `- 接口缺失：${f.unavailable.join('、')}`,
-        `- Unsupported: ${f.unavailable.join(', ')}`,
-      ),
-    );
-  if (f.failed?.length)
-    lines.push(
-      label(
-        `- 启动或检查失败：${f.failed.join('、')}`,
-        `- Failed: ${f.failed.join(', ')}`,
-      ),
-    );
+  for (const [names, zh, en] of [
+    [f.available, '可用', 'Available'],
+    [f.unavailable, '接口缺失', 'Unsupported'],
+    [f.failed, '启动或检查失败', 'Failed'],
+  ] as const) {
+    if (names?.length)
+      lines.push(
+        label(
+          '- ' + zh + '：' + names.join('、'),
+          '- ' + en + ': ' + names.join(', '),
+        ),
+      );
+  }
   return lines.join('\n');
 }

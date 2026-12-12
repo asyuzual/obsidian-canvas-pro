@@ -1,11 +1,18 @@
 import type {App, FileView, View} from 'obsidian';
 import {CanvasDrawings, supportsDrawing} from './canvas-drawing';
 import {CanvasInk, supportsInk} from './canvas-ink';
+import {installCardBorders} from './card-borders';
+import {installSelectionTools} from './card-menu';
 import {installEdgeDisplay} from './edge-display';
+import {installStickyTool} from './sticky-tool';
 import {label} from './language';
 import {attempt, Features} from './lifecycle';
 import {isNativeCanvas, keepNativeContent} from './native-zoom';
 import {CardTypography} from './reading-size';
+import {installRecall} from './recall';
+import type {RecallMemory} from './recall-memory';
+import {installTextTools} from './text-selection';
+import {installZen} from './zen';
 
 export function canvasOf(view: View) {
   return attempt('canvas', () => (view as View & {canvas?: unknown}).canvas);
@@ -37,11 +44,14 @@ export class CanvasSession extends Features {
   ink?: CanvasInk;
   drawings?: CanvasDrawings;
   typography?: CardTypography;
+  recall?: ReturnType<typeof installRecall>;
+  zen?: ReturnType<typeof installZen>;
 
   constructor(
     app: App,
     view: View,
     private readonly host: Host,
+    memory: RecallMemory,
   ) {
     super();
     const {canvas, layer} = host;
@@ -51,11 +61,32 @@ export class CanvasSession extends Features {
     this.mount(label('连线', 'Edges'), () =>
       layer ? installEdgeDisplay(layer) : null,
     );
+    let textTools: ReturnType<typeof installTextTools>;
+    this.mount(label('选中文字', 'Text selection'), () => {
+      textTools = installTextTools(canvas);
+      return textTools;
+    });
     this.mount(label('排版', 'Typography'), () => {
       if (!layer) return null;
-      this.typography = new CardTypography(layer);
+      this.typography = new CardTypography(layer, textTools?.attach);
       return this.typography;
     });
+    let toolbar: ReturnType<typeof installSelectionTools>;
+    this.mount(label('卡片边框和背景', 'Card borders and backgrounds'), () =>
+      installCardBorders(canvas, () => toolbar?.refresh(), textTools?.mark),
+    );
+    this.mount('Zen', () => {
+      this.zen = installZen(canvas, host.wrapper);
+      toolbar?.refresh();
+      return this.zen;
+    });
+    this.mount(label('选区工具栏', 'Selection toolbar'), () => {
+      toolbar = installSelectionTools(canvas, host.wrapper, () => this.zen);
+      return toolbar;
+    });
+    this.mount(label('便签', 'Sticky notes'), () =>
+      installStickyTool(canvas, host.menu),
+    );
     this.mount(label('批注', 'Ink'), () => {
       if (!supportsInk(canvas)) return null;
       this.ink = new CanvasInk(canvas);
@@ -65,6 +96,10 @@ export class CanvasSession extends Features {
       if (!supportsDrawing(canvas)) return null;
       this.drawings = new CanvasDrawings(app, view as FileView, canvas);
       return this.drawings;
+    });
+    this.mount(label('原地复习', 'Active Recall'), () => {
+      this.recall = installRecall(canvas, memory);
+      return this.recall;
     });
   }
 

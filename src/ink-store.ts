@@ -1,6 +1,6 @@
 import {attempt, Cleanup} from './lifecycle';
 import {isTextAnchor} from './text-anchor';
-import type {TextAnchor} from './text-anchor';
+import type {Point, TextAnchor} from './text-anchor';
 
 /** Store points in the coordinate system of their owner. Obsidian copies
  * unknown fields when serializing both the board and each of its nodes. */
@@ -9,7 +9,7 @@ const FIELD = 'canvasLodInk';
 export interface InkStroke {
   id: string;
   nodeId?: string;
-  points: [number, number][];
+  points: Point[];
   width: number;
   /** Earlier releases could recognize loops but stored underlines as null. */
   textAnchor?: TextAnchor | null;
@@ -76,21 +76,34 @@ function isRecord(v: unknown): v is JsonRecord {
 }
 
 function isStroke(v: unknown): v is StrokeData {
+  if (!isRecord(v)) return false;
+  const {id, width, points} = v;
   if (
-    !isRecord(v) ||
-    typeof v.id !== 'string' ||
-    !v.id ||
-    typeof v.width !== 'number' ||
-    !Number.isFinite(v.width) ||
-    v.width <= 0
+    typeof id !== 'string' ||
+    !id ||
+    typeof width !== 'number' ||
+    !Number.isFinite(width) ||
+    width <= 0 ||
+    !Array.isArray(points) ||
+    !points.length
   )
     return false;
-  return (
-    Array.isArray(v.points) &&
-    v.points.length > 0 &&
-    v.points.every(
-      p => Array.isArray(p) && p.length === 2 && p.every(Number.isFinite),
+  // Array.every skips missing points and missing tuple members.
+  for (const p of points) {
+    if (
+      !Array.isArray(p) ||
+      p.length !== 2 ||
+      !Number.isFinite(p[0]) ||
+      !Number.isFinite(p[1])
     )
+      return false;
+  }
+  return true;
+}
+
+function writable(node?: InkNode): node is InkNode {
+  return (
+    typeof node?.getData === 'function' && typeof node.setData === 'function'
   );
 }
 
@@ -104,66 +117,83 @@ function isInkField(v: unknown): v is InkField {
 }
 
 const stores = new Set<InkStore>();
-const validated = new WeakMap<InkField, StoredStroke[]>();
+const validated = new WeakMap<unknown[], StoredStroke[]>();
+const empty: readonly StoredStroke[] = [];
 
 function read(record: JsonRecord) {
   const field = record[FIELD];
-  if (!isInkField(field)) return [];
-  let strokes = validated.get(field);
-  if (!strokes) {
-    strokes = field.strokes.filter(isStroke).map(stroke => {
-      const {textAnchor, ...ink} = stroke;
-      if (textAnchor === undefined) return ink;
-      if (textAnchor === null || isTextAnchor(textAnchor))
-        return {...ink, textAnchor};
-      // Leave unrecognized metadata untouched on disk and skip auto-binding it.
-      return {...ink, textAnchor: null, underlineChecked: true};
-    });
-    validated.set(field, strokes);
-  }
+  if (!isInkField(field)) return empty;
+  const cached = validated.get(field.strokes);
+  if (cached) return cached;
+  const strokes = field.strokes.filter(isStroke).map(({textAnchor, ...ink}) => {
+    if (textAnchor === undefined) return ink;
+    if (textAnchor === null || isTextAnchor(textAnchor))
+      return {...ink, textAnchor};
+    // Preserve unknown metadata on disk, but never auto-bind it.
+    return {...ink, textAnchor: null, underlineChecked: true as const};
+  });
+  validated.set(field.strokes, strokes);
   return strokes;
 }
 
-function edit(record: JsonRecord, stroke: InkStroke, adding: boolean) {
+/** A deferred editor keeps only the last edit per stroke ID. Merge those
+ * distinct IDs in one pass without mutating a duplicated card's ink. */
+function edit(record: JsonRecord, edits: readonly PeerEdit[]) {
   const field = record[FIELD];
-  if (field !== undefined && !isInkField(field)) return; // Preserve other schema versions.
-  const strokes = field?.strokes ?? [];
-  const matches = (entry: unknown) => isRecord(entry) && entry.id === stroke.id;
-  if (strokes.some(matches) === adding) return;
+  if (field !== undefined && !isInkField(field)) return;
+  const pending = new Map(edits.map(edit => [edit.stroke.id, edit]));
+  const previous = field?.strokes ?? [];
+  // A corrupt duplicate ID has no unique erasure target. Refuse the
+  // whole edit rather than deleting several strokes with one gesture.
+  const removals = new Set<string>();
+  const strokes: unknown[] = [];
+  for (const entry of previous) {
+    if (isRecord(entry) && typeof entry.id === 'string') {
+      const change = pending.get(entry.id);
+      if (change?.adding === false) {
+        if (removals.has(entry.id)) return;
+        removals.add(entry.id);
+        continue;
+      }
+      if (change) pending.delete(entry.id);
+    }
+    strokes.push(entry);
+  }
+  const retained = strokes.length;
+  for (const {stroke, adding} of pending.values()) {
+    if (!adding) continue;
+    const {id, points, width, textAnchor, nodeId} = stroke;
+    const added: StoredStroke = {id, points, width};
+    if (nodeId !== undefined && textAnchor !== undefined)
+      added.textAnchor = textAnchor;
+    if (added.textAnchor === null) added.underlineChecked = true;
+    strokes.push(added);
+  }
+  if (retained === previous.length && retained === strokes.length) return;
   const next = {...record};
-  const added: StoredStroke = {
-    id: stroke.id,
-    points: stroke.points,
-    width: stroke.width,
-  };
-  if (stroke.nodeId !== undefined && stroke.textAnchor !== undefined)
-    added.textAnchor = stroke.textAnchor;
-  if (added.textAnchor === null) added.underlineChecked = true;
-  const updated = adding
-    ? [...strokes, added]
-    : strokes.filter(entry => !matches(entry));
-  if (!updated.length && (!field || Object.keys(field).length === 2))
+  if (!strokes.length && field && Object.keys(field).length === 2)
     delete next[FIELD];
-  else next[FIELD] = {...field, version: 1, strokes: updated};
+  else next[FIELD] = {...field, version: 1, strokes};
   return next;
 }
 
-function withLegacyAnchors(
-  record: JsonRecord,
-  anchors: ReadonlyMap<string, TextAnchor | null>,
-) {
+type Matches = ReadonlyMap<string, TextAnchor | null>;
+type Bindings = ReadonlyMap<string, Matches>;
+
+function withLegacyAnchors(record: JsonRecord, anchors: Matches) {
   const field = record[FIELD];
   if (!isInkField(field)) return;
   let changed = false;
   const strokes = field.strokes.map(stroke => {
     if (
-      !isStroke(stroke) ||
+      !isRecord(stroke) ||
+      typeof stroke.id !== 'string' ||
       (stroke.textAnchor !== undefined && stroke.textAnchor !== null) ||
       stroke.underlineChecked !== undefined
     )
       return stroke;
     const textAnchor = anchors.get(stroke.id);
-    if (textAnchor === undefined) return stroke;
+    if (textAnchor === undefined || !isStroke(stroke)) return stroke;
     changed = true;
     return textAnchor === null
       ? {...stroke, textAnchor, underlineChecked: true}
@@ -173,32 +203,62 @@ function withLegacyAnchors(
   return {...record, [FIELD]: {...field, strokes}};
 }
 
-/** Undo can restore a snapshot from before this plugin learned the quote.
- * Carry it onto the same surviving stroke there, preserving the historical
- * Markdown, deleted strokes and the user's position in the redo branch. */
-function bindHistory(
-  snapshots: unknown[],
-  nodeId: string,
-  anchors: ReadonlyMap<string, TextAnchor | null>,
-) {
+/** Touch the first occurrence of each surviving card, once per snapshot.
+ * Copy on the first change so unrelated history entries keep their identity. */
+function bindHistory(snapshots: unknown[], updates: Bindings) {
+  const only = updates.size === 1 ? updates.keys().next().value : undefined;
+  // A snapshot index avoids copying the pending IDs for each history entry.
+  const targets = new Map<
+    string,
+    {anchors: Matches; seen: number; node?: JsonRecord; result?: JsonRecord}
+  >();
+  for (const [id, anchors] of updates) targets.set(id, {anchors, seen: -1});
   for (let i = 0; i < snapshots.length; i++) {
     const snapshot = snapshots[i];
     if (!isRecord(snapshot) || !Array.isArray(snapshot.nodes)) continue;
-    const index = snapshot.nodes.findIndex(
-      (node: unknown) => isRecord(node) && node.id === nodeId,
-    );
-    if (index < 0) continue;
-    const updated = withLegacyAnchors(snapshot.nodes[index], anchors);
-    if (!updated) continue;
-    const nodes = snapshot.nodes.slice();
-    nodes[index] = updated;
-    snapshots[i] = {...snapshot, nodes};
+    let remaining = updates.size;
+    let nodes: unknown[] | undefined;
+    for (let j = 0; j < snapshot.nodes.length && remaining; j++) {
+      const node: unknown = snapshot.nodes[j];
+      if (!isRecord(node)) continue;
+      const {id} = node;
+      if (typeof id !== 'string' || (only !== undefined && id !== only))
+        continue;
+      const target = targets.get(id);
+      if (!target || target.seen === i) continue;
+      target.seen = i;
+      remaining--;
+      // Adjacent snapshots may share an unchanged card.
+      if (target.node !== node) {
+        target.node = node;
+        target.result = withLegacyAnchors(node, target.anchors);
+      }
+      if (!target.result) continue;
+      nodes ??= snapshot.nodes.slice() as unknown[];
+      nodes[j] = target.result;
+    }
+    if (nodes) snapshots[i] = {...snapshot, nodes};
   }
 }
 
 // undefined owns board ink. A null batch replaces the entire drawing.
 type Owner = string | undefined;
 type Listener = (owners: ReadonlySet<Owner> | null) => void;
+type WatchPeer = (id: Owner, resume: () => void) => () => void;
+
+interface PeerEdit {
+  stroke: InkStroke;
+  adding: boolean;
+  // A source may reload, undo or close before this editor finishes.
+  revision: {canvas?: InkCanvas};
+}
+
+interface WaitingPeer {
+  file: unknown;
+  owner?: InkNode;
+  edits: Map<string, PeerEdit>;
+  stop?: () => void;
+}
 
 export class InkStore {
   private readonly listeners = new Set<Listener>();
@@ -206,7 +266,14 @@ export class InkStore {
   private pending: Set<Owner> | null | undefined;
   private replacing = false;
 
-  constructor(private readonly canvas: InkCanvas) {
+  private readonly waiting = new Map<Owner, WaitingPeer>();
+  private revision: PeerEdit['revision'];
+
+  constructor(
+    private readonly canvas: InkCanvas,
+    private readonly watchPeer?: WatchPeer,
+  ) {
+    this.revision = {canvas};
     // Saving already serializes the board in Obsidian. Moving, resizing or
     // editing ordinary cards does not change ink. Track actual changes instead.
     try {
@@ -233,21 +300,25 @@ export class InkStore {
       return;
     }
     const wrapped = (...args: unknown[]) => {
-      const outer = this.replacing;
-      const reset =
+      if (this.replacing)
+        return Reflect.apply(previous, canvas, args) as unknown;
+      this.replacing =
         key === 'clear' || (key === 'importData' && args[1] !== false);
-      this.replacing = outer || reset;
       try {
         const result = Reflect.apply(previous, canvas, args) as unknown;
-        if (!outer && this.listeners.size) {
-          if (reset) this.invalidate(null);
-          else if (key === 'importData') this.imported(args[0]);
-          else if (isRecord(args[0]) && typeof args[0].id === 'string')
-            this.invalidate(args[0].id);
+        const data = args[0];
+        if (this.replacing) {
+          this.resetPeers();
+          this.invalidate(null);
+        } else if (key === 'importData') {
+          if (this.listeners.size) this.imported(data);
+        } else if (isRecord(data) && typeof data.id === 'string') {
+          if (key === 'removeNode') this.cancelPeer(data.id);
+          this.invalidate(data.id);
         }
         return result;
       } finally {
-        this.replacing = outer;
+        this.replacing = false;
       }
     };
     Object.defineProperty(canvas, key, {
@@ -300,7 +371,7 @@ export class InkStore {
   }
 
   strokes(): InkStroke[] {
-    const strokes: InkStroke[] = [...read(this.canvas.data)];
+    const strokes = this.strokesFor(undefined);
     for (const [nodeId, node] of this.canvas.nodes) {
       if (typeof node?.getData !== 'function') continue;
       for (const stroke of read(node.getData()))
@@ -324,93 +395,159 @@ export class InkStore {
     return this.change(stroke, false);
   }
 
-  /** Record legacy ink matches and reviewed free strokes from the reading view.
-   * Replace the current history snapshot so undo still targets the user's
-   * preceding edit. Preserve a peer's pending work and its redo branch. */
-  bindLegacy(nodeId: string, anchors: ReadonlyMap<string, TextAnchor | null>) {
-    const c = this.canvas;
-    const node = c.nodes.get(nodeId);
-    if (!anchors.size || c.readonly || !c.view.file || !node) return;
-    const peers = [...stores].filter(
-      peer => peer.canvas.view.file === c.view.file,
-    );
-    if (
-      peers.some(peer => {
-        const owner = peer.canvas.nodes.get(nodeId);
-        return (
-          typeof peer.canvas.history.replace !== 'function' ||
-          owner?.isEditing ||
-          (owner &&
-            (typeof owner.getData !== 'function' ||
-              typeof owner.setData !== 'function'))
-        );
-      })
-    )
-      return;
-
-    const current = node.getData();
-    const next = withLegacyAnchors(current, anchors);
-    if (!next) return;
-    for (const peer of peers) {
-      const board = peer.canvas;
-      const owner = board.nodes.get(nodeId);
-      if (!owner) continue;
-      const data =
-        peer === this ? next : withLegacyAnchors(owner.getData(), anchors);
-      if (!data) continue;
-      board.requestPushHistory.run();
-      bindHistory(board.history.data, nodeId, anchors);
-      owner.setData(data);
-      board.data = board.getData();
-      board.history.replace!(board.data);
-      peer.invalidate(nodeId);
-    }
-    c.requestSave(false);
+  bindLegacy(nodeId: string, matches: Matches) {
+    this.bindLegacyBatch(new Map([[nodeId, matches]]));
   }
 
-  private write(stroke: InkStroke, adding: boolean) {
+  /** A render may discover many old annotations. Save only once, without
+   * adding an undo step or replacing another pane's pending Markdown. */
+  bindLegacyBatch(updates: Bindings) {
+    const {file} = this.canvas.view;
+    if (!updates.size || !file || this.canvas.readonly) return;
+    const peers = [...stores].filter(peer =>
+      attempt('legacy ink pane', () => peer.canvas.view.file === file),
+    );
+    const changed = this.bind(updates, peers);
+    if (!changed.size) return;
+    this.canvas.requestSave(false);
+    for (const peer of peers)
+      if (peer !== this) attempt('legacy ink sync', () => peer.bind(changed));
+  }
+
+  private bind(updates: Bindings, peers?: InkStore[]) {
     const c = this.canvas;
-    const node =
-      stroke.nodeId === undefined ? undefined : c.nodes.get(stroke.nodeId);
-    if (
-      stroke.nodeId !== undefined &&
-      (typeof node?.getData !== 'function' ||
-        typeof node.setData !== 'function')
-    )
-      return false;
-    const next = edit(node ? node.getData() : c.data, stroke, adding);
+    const changed = new Map<string, Matches>();
+    if (c.readonly || typeof c.history.replace !== 'function') return changed;
+    for (const [id, matches] of updates) {
+      if (
+        !matches.size ||
+        peers?.some(peer =>
+          attempt(
+            'legacy ink editor',
+            () => peer.canvas.nodes.get(id)?.isEditing,
+          ),
+        )
+      )
+        continue;
+      attempt('legacy ink card', () => {
+        const node = c.nodes.get(id);
+        if (!writable(node) || node.isEditing) return;
+        const next = withLegacyAnchors(node.getData(), matches);
+        if (!next) return;
+        if (!changed.size) c.requestPushHistory.run();
+        node.setData(next);
+        changed.set(id, matches);
+        this.invalidate(id);
+      });
+    }
+    if (changed.size) {
+      bindHistory(c.history.data, changed);
+      c.data = c.getData();
+      c.history.replace(c.data);
+    }
+    return changed;
+  }
+
+  private write(id: Owner, edits: readonly PeerEdit[]) {
+    const c = this.canvas;
+    const node = id === undefined ? undefined : c.nodes.get(id);
+    if (id !== undefined && !writable(node)) return false;
+    const next = edit(node ? node.getData() : c.data, edits);
     if (!next) return false;
     c.requestPushHistory.run();
     if (!c.history.data.length) c.pushHistory(c.getData());
     if (node) node.setData(next);
     else c.data = next;
-    this.invalidate(stroke.nodeId);
+    this.invalidate(id);
     return true;
+  }
+
+  private cancelPeer(id: Owner) {
+    const pending = this.waiting.get(id);
+    this.waiting.delete(id);
+    if (pending?.stop) attempt('ink edit watcher', pending.stop);
+  }
+
+  private resetPeers() {
+    delete this.revision.canvas;
+    this.revision = {canvas: this.canvas};
+    for (const id of this.waiting.keys()) this.cancelPeer(id);
+  }
+
+  private mirror(id: Owner, edits: readonly PeerEdit[]) {
+    if (!this.write(id, edits)) return;
+    const c = this.canvas;
+    c.data = c.getData();
+    c.pushHistory(c.data);
+  }
+
+  // Never call setData while the host owns an active text editor. Queue
+  // just the ink deltas, then merge them into the latest card in one step.
+  private receive(file: unknown, change: PeerEdit) {
+    const c = this.canvas;
+    if (c.view.file !== file) return;
+    const id = change.stroke.nodeId;
+    const owner = id === undefined ? undefined : c.nodes.get(id);
+    let pending = this.waiting.get(id);
+    if (pending && (pending.file !== file || pending.owner !== owner)) {
+      this.cancelPeer(id);
+      pending = undefined;
+    }
+    if (id !== undefined && !owner) return;
+    if (pending) {
+      pending.edits.set(change.stroke.id, change);
+      this.resume(id, pending);
+    } else if (owner?.isEditing || c.readonly) {
+      const batch: WaitingPeer = {
+        file,
+        owner,
+        edits: new Map([[change.stroke.id, change]]),
+      };
+      this.waiting.set(id, batch);
+      const resume = () => {
+        attempt('deferred ink sync', () => this.resume(id, batch));
+      };
+      queueMicrotask(resume);
+      batch.stop = this.watchPeer?.(id, resume);
+    } else this.mirror(id, [change]);
+  }
+
+  private resume(id: Owner, batch: WaitingPeer) {
+    if (this.waiting.get(id) !== batch) return;
+    const c = this.canvas;
+    if (
+      c.view.file !== batch.file ||
+      (id !== undefined && c.nodes.get(id) !== batch.owner)
+    )
+      return this.cancelPeer(id);
+    if (batch.owner?.isEditing || c.readonly) return;
+    this.cancelPeer(id);
+    const edits = [...batch.edits.values()].filter(({revision}) =>
+      attempt('ink source', () => revision.canvas?.view.file === batch.file),
+    );
+    if (edits.length) this.mirror(id, edits);
   }
 
   private change(stroke: InkStroke, adding: boolean) {
     const c = this.canvas;
-    if (c.readonly || !c.view.file || !this.write(stroke, adding)) return false;
+    const file = c.view.file;
+    const change = {stroke, adding, revision: this.revision};
+    if (c.readonly || !file || !this.write(stroke.nodeId, [change]))
+      return false;
+    this.waiting.get(stroke.nodeId)?.edits.delete(stroke.id);
     c.requestSave();
     c.requestPushHistory.run(); // Make every completed stroke individually undoable.
 
-    // Two panes can show the same file before the vault save is delivered.
-    // Update only the ink in peer models so a concurrent native save keeps
-    // both edits. Only the initiating pane schedules a write to the vault.
-    for (const peer of stores) {
-      if (
-        peer === this ||
-        peer.canvas.view.file !== c.view.file ||
-        !peer.write(stroke, adding)
-      )
-        continue;
-      peer.canvas.data = peer.canvas.getData();
-      peer.canvas.pushHistory(peer.canvas.data);
-    }
+    // Only the initiating pane saves. An incompatible sibling must not
+    // turn a successful local write into a failure or block later panes.
+    for (const peer of stores)
+      if (peer !== this)
+        attempt('ink pane sync', () => peer.receive(file, change));
     return true;
   }
 
   destroy() {
+    this.resetPeers();
     this.pending = undefined;
     this.listeners.clear();
     stores.delete(this);

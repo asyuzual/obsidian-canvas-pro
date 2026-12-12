@@ -1,0 +1,339 @@
+import {Notice} from 'obsidian';
+import {label} from './language';
+import {Cleanup, attempt} from './lifecycle';
+import {reviewBar} from './recall-bar';
+import {scope, addHighlights} from './recall-items';
+import type {RecallBoard} from './recall-items';
+import type {RecallMemory} from './recall-memory';
+import {toolButton} from './tool-button';
+
+const CLOZE = 'canvas-lod-cloze';
+const MODE = 'canvas-lod-recalling';
+
+function restore(mark: HTMLElement) {
+  mark.classList.remove(CLOZE);
+  for (const attr of [
+    'data-cif-hidden',
+    'aria-label',
+    'role',
+    'tabindex',
+    'data-cif-current',
+  ])
+    mark.removeAttribute(attr);
+}
+
+function begin(
+  board: RecallBoard,
+  memory: RecallMemory,
+  due: boolean,
+  stop: (focusCanvas?: boolean) => void,
+  cleanup: Cleanup,
+) {
+  const {canvasEl: layer, wrapperEl: wrapper} = board;
+  const file = board.view.file;
+  const win = wrapper.ownerDocument.defaultView!;
+  const selection = scope(board);
+  const shown = new Set<string>();
+  const answered = new Set<string>();
+  const marks = new Map<HTMLElement, string>();
+  let hasHighlights = false;
+  let current: string | undefined;
+  const bar = reviewBar(wrapper, toggleAll, grade, () => stop(true));
+  cleanup.add(bar.remove);
+  layer.classList.add(MODE);
+  cleanup.add(() => {
+    layer.classList.remove(MODE);
+    for (const mark of marks.keys()) restore(mark);
+    marks.clear();
+  });
+
+  function render() {
+    let hidden = false;
+    let active = false;
+    for (const [el, key] of marks) {
+      const covered = !shown.has(key);
+      const here = current === key && !answered.has(key);
+      hidden ||= covered;
+      active ||= here;
+      if (el.dataset.cifHidden !== String(covered)) {
+        el.dataset.cifHidden = String(covered);
+        if (covered)
+          el.setAttribute('aria-label', label('揭晓答案', 'Reveal answer'));
+        else el.removeAttribute('aria-label');
+      }
+      el.toggleAttribute('data-cif-current', here);
+    }
+    if (!active) current = undefined;
+    bar.show(active, hidden);
+  }
+
+  function toggleAll() {
+    const show = Array.from(marks.values()).some(key => !shown.has(key));
+    for (const key of marks.values()) {
+      if (show) shown.add(key);
+      else shown.delete(key);
+    }
+    current = undefined;
+    render();
+  }
+
+  // Revealing (including Reveal all) is never a grade.
+  function grade(remembered: boolean) {
+    const key = current;
+    if (!key || answered.has(key)) return;
+    answered.add(key);
+    current = undefined;
+    render();
+    void memory.grade(key, remembered).then(saved => {
+      if (saved) return;
+      answered.delete(key);
+      new Notice(
+        label(
+          '未能保存，重新揭晓后可重试。',
+          'Review not saved. Reveal again to retry.',
+        ),
+      );
+    });
+  }
+
+  function reveal(event: Event) {
+    if (event instanceof win.MouseEvent && event.button !== 0) return;
+    const target = event.target as Element | null;
+    let el = target?.closest?.<HTMLElement>('mark.' + CLOZE);
+    // Canvas shields the content of unselected cards to allow dragging.
+    // Only pierce that card's shield for a direct hit on one of its blanks.
+    if (
+      !el &&
+      target?.classList?.contains('canvas-node-content-blocker') &&
+      event instanceof win.MouseEvent
+    ) {
+      const card = target.closest('.canvas-node');
+      const match = target.ownerDocument
+        .elementsFromPoint(event.clientX, event.clientY)
+        .find(
+          hit =>
+            hit.classList.contains(CLOZE) &&
+            hit.closest('.canvas-node') === card,
+        );
+      if (match instanceof win.HTMLElement) el = match;
+    }
+    const key = el && marks.get(el);
+    if (!el || !key || board.isHoldingSpace) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    if (event.type !== 'click' && event.type !== 'keydown') return;
+    if (shown.has(key)) {
+      shown.delete(key);
+      current = undefined;
+    } else {
+      shown.add(key);
+      current = key;
+    }
+    render();
+  }
+
+  // The host detaches offscreen cards and reuses their DOM. Retain this
+  // round's answers by prompt ID and release detached elements immediately.
+  const owners = new WeakMap<Element, ReturnType<typeof board.nodes.get>>();
+  function index() {
+    for (const node of board.nodes.values())
+      if (node.nodeEl && (!selection || selection.has(node.id)))
+        owners.set(node.nodeEl, node);
+  }
+  index();
+  function addCard(el: HTMLElement) {
+    const node = owners.get(el);
+    if (
+      !node ||
+      board.nodes.get(node.id) !== node ||
+      el.parentElement !== layer
+    )
+      return;
+    addHighlights(node, file?.path ?? '', (mark, key) => {
+      hasHighlights = true;
+      if (due && !answered.has(key) && !memory.due(key)) return;
+      mark.classList.add(CLOZE);
+      mark.setAttribute('role', 'button');
+      mark.tabIndex = 0;
+      marks.set(mark, key);
+    });
+  }
+  const nodes = '.canvas-node';
+  for (const el of Array.from(
+    layer.querySelectorAll<HTMLElement>(':scope > ' + nodes),
+  ))
+    addCard(el);
+  if (!marks.size) {
+    new Notice(
+      hasHighlights
+        ? label(
+            '当前范围没有需要复习的高亮。',
+            'No highlights to review in this area.',
+          )
+        : label(
+            '未找到高亮。用 ==文字== 标记，再退出编辑。',
+            'No highlights here. Mark ==text== and finish editing.',
+          ),
+    );
+    stop();
+    return;
+  }
+  render();
+  const events = new win.AbortController();
+  const options = {capture: true, signal: events.signal};
+  cleanup.add(() => events.abort());
+  // Capture ahead of Canvas's own drag-to-select handler.
+  for (const type of ['pointerdown', 'mousedown', 'click', 'dblclick'])
+    (wrapper.parentElement ?? wrapper).addEventListener(type, reveal, options);
+  win.addEventListener(
+    'keydown',
+    event => {
+      if (
+        event.isComposing ||
+        wrapper.ownerDocument.querySelector('.modal-container, .menu')
+      )
+        return;
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        stop(true);
+      } else if (!event.repeat && (event.key === 'Enter' || event.key === ' '))
+        reveal(event);
+    },
+    options,
+  );
+
+  const observer = new win.MutationObserver(records => {
+    if (
+      board.view.file !== file ||
+      wrapper.classList.contains('canvas-lod-inking')
+    )
+      return stop();
+    const changed = new Set<HTMLElement>();
+    let detached = false;
+    for (const r of records) {
+      if (r.type === 'attributes') {
+        if ((r.target as Element).matches('.canvas-node.is-editing'))
+          return stop();
+        continue;
+      }
+      if (r.target === layer) {
+        for (const n of Array.from(r.addedNodes)) {
+          if (n instanceof win.HTMLElement && n.matches(nodes)) changed.add(n);
+        }
+        detached ||= r.removedNodes.length > 0;
+        continue;
+      }
+      const target =
+        r.target.nodeType === 1
+          ? (r.target as Element)
+          : r.target.parentElement;
+      if (target instanceof win.SVGElement) continue;
+      const el = target?.closest<HTMLElement>(nodes);
+      if (el) changed.add(el);
+    }
+    if (!detached && !changed.size) return;
+    for (const mark of marks.keys()) {
+      if (
+        !layer.contains(mark) ||
+        changed.has(mark.closest<HTMLElement>(nodes)!)
+      ) {
+        restore(mark);
+        marks.delete(mark);
+      }
+    }
+    if (!selection && Array.from(changed).some(el => !owners.has(el))) index();
+    for (const el of changed) addCard(el);
+    render();
+  });
+  cleanup.add(() => observer.disconnect());
+  const classes = {attributes: true, attributeFilter: ['class']};
+  observer.observe(wrapper, classes);
+  observer.observe(layer, {
+    ...classes,
+    childList: true,
+    characterData: true,
+    subtree: true,
+  });
+}
+
+export function installRecall(value: unknown, memory: RecallMemory) {
+  const board = value as RecallBoard;
+  const wrapper = board?.wrapperEl;
+  const layer = board?.canvasEl;
+  if (
+    !layer?.classList ||
+    !wrapper?.ownerDocument.defaultView ||
+    !board.view ||
+    !board.nodes?.values ||
+    !board.selection?.has
+  )
+    return null;
+  const lifetime = new Cleanup();
+  let round: Cleanup | undefined;
+  let request = 0;
+  let button: HTMLButtonElement | undefined;
+  const stop = (focusCanvas = false) => {
+    request++;
+    round?.dispose();
+    round = undefined;
+    button?.setAttribute('aria-pressed', 'false');
+    // A removed toolbar button leaves focus on the document body. Restore
+    // keyboard control on explicit exits, never on an editor or tab switch.
+    if (focusCanvas && wrapper.isConnected)
+      wrapper.focus({preventScroll: true});
+  };
+  const toggle = (due = false) => {
+    request++;
+    if (round) return stop(true);
+    if (
+      wrapper.classList.contains('canvas-lod-inking') ||
+      layer.querySelector(':scope > .canvas-node.is-editing')
+    ) {
+      new Notice(
+        label('先退出批注或编辑。', 'Finish drawing or editing first.'),
+      );
+      return;
+    }
+    round = new Cleanup();
+    button?.setAttribute('aria-pressed', 'true');
+    try {
+      begin(board, memory, due, stop, round);
+    } catch (err) {
+      stop();
+      throw err;
+    }
+  };
+  // A late disk read must not start a round after switching views or
+  // unloading. Opening a manual round cancels a pending smart round too.
+  const smart = () => {
+    if (round) return stop(true);
+    const token = ++request;
+    const file = board.view.file;
+    void memory.flush().then(() => {
+      if (token === request && board.view.file === file) toggle(true);
+    });
+  };
+  const menu = wrapper.querySelector<HTMLElement>('.canvas-card-menu');
+  if (menu)
+    button = attempt('recall button', () =>
+      toolButton(
+        menu,
+        lifetime,
+        'recall-tool',
+        'book-open-check',
+        label('智能复习高亮', 'Smart review'),
+        smart,
+      ),
+    );
+  lifetime.add(stop);
+  return {
+    get active() {
+      return !!round;
+    },
+    toggle,
+    smart,
+    stop,
+    destroy: () => lifetime.dispose(),
+  };
+}

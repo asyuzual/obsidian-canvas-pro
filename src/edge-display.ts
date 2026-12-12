@@ -16,7 +16,8 @@ export function installEdgeDisplay(layer: HTMLElement): () => void {
     if (scale === null || scale === previousScale) return;
     previousScale = scale;
     const multiplier = Math.max(1 / Math.sqrt(scale), 0.65 / scale);
-    layer.style.setProperty(EDGE_SCALE, String(multiplier));
+    if (Number.isFinite(multiplier))
+      layer.style.setProperty(EDGE_SCALE, String(multiplier));
   };
 
   const cleanup = new Cleanup();

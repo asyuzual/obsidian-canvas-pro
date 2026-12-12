@@ -1,0 +1,167 @@
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import fc from 'fast-check';
+import {check} from './property';
+import {RecallMemory, recallKey} from './recall-memory';
+
+const field = 'canvasLodRecallV1';
+
+function storage(initial: unknown = null) {
+  return {
+    disk: initial,
+    writes: 0,
+    readable: true,
+    writable: true,
+    async loadData() {
+      if (!this.readable) throw new Error('read');
+      return structuredClone(this.disk);
+    },
+    async saveData(value: unknown) {
+      this.writes++;
+      if (!this.writable) throw new Error('write');
+      this.disk = JSON.parse(JSON.stringify(value));
+    },
+    records() {
+      const data = this.disk as Record<string, Record<string, unknown>>;
+      return data[field];
+    },
+  };
+}
+
+void test('question IDs distinguish occurrences, contexts and field boundaries', () =>
+  check(
+    fc.property(
+      fc.string(),
+      fc.string(),
+      fc.string(),
+      fc.nat(),
+      (s, q, a, i) => {
+        const key = recallKey(s, q, a, i);
+        assert.match(key, /^[a-f0-9]{64}$/);
+        assert.equal(recallKey(s, q, a, i), key);
+        assert.notEqual(recallKey(s, q, a, i + 1), key);
+        assert.notEqual(recallKey(s, q + ' ', a, i), key);
+        assert.notEqual(recallKey(s, q, a + '!', i), key);
+        assert.notEqual(
+          recallKey(s + '|', q, a, i),
+          recallKey(s, '|' + q, a, i),
+        );
+      },
+    ),
+  ));
+
+void test('concurrent answers persist independently without note content or settings loss', async () =>
+  check(
+    fc.asyncProperty(
+      fc.array(fc.boolean(), {minLength: 1, maxLength: 5}),
+      fc.jsonValue().map(value => JSON.parse(JSON.stringify(value)) as unknown),
+      async (ratings, setting) => {
+        const host = storage({theme: 'old'});
+        const memory = new RecallMemory(host);
+        await memory.load();
+        host.disk = {theme: setting};
+        const keys = ratings.map((_, i) =>
+          recallKey('private-file.md', 'private-context', 'private-answer', i),
+        );
+        assert.ok(keys.every(key => memory.due(key)));
+        assert.equal(host.writes, 0);
+        const pending = keys.map((key, i) => memory.grade(key, ratings[i]));
+        await memory.flush();
+        assert.ok((await Promise.all(pending)).every(Boolean));
+        assert.deepEqual(Object.keys(host.records()).sort(), [...keys].sort());
+        assert.deepEqual(host.disk, {theme: setting, [field]: host.records()});
+        assert.doesNotMatch(JSON.stringify(host.records()), /private-/);
+        const reopened = new RecallMemory(host);
+        await reopened.load();
+        assert.ok(keys.every(key => !reopened.due(key)));
+        assert.equal(host.writes, keys.length);
+      },
+    ),
+  ));
+
+void test('failed storage and unsafe data cannot erase other settings or hide an ungraded prompt', async () => {
+  const key = recallKey('a', 'b', 'c', 0);
+  const host = storage();
+  const memory = new RecallMemory(host);
+  host.readable = false;
+  await memory.load();
+  assert.equal(await memory.grade(key, true), false);
+  host.readable = true;
+  for (const bad of [[], 4, 'unparsed', {[field]: []}, {[field]: 'invalid'}]) {
+    host.disk = bad;
+    assert.equal(await memory.grade(key, false), false);
+    assert.deepEqual(host.disk, bad);
+  }
+  host.disk = null;
+  assert.equal(await memory.grade('raw answer', true), false);
+  assert.equal(host.writes, 0);
+  host.writable = false;
+  assert.equal(await memory.grade(key, true), false);
+  assert.ok(memory.due(key));
+  host.writable = true;
+  assert.equal(await memory.grade(key, false), true);
+  assert.ok(!memory.due(key));
+});
+
+void test('one in-flight answer cannot be double-counted', async () => {
+  const host = storage();
+  const key = recallKey('file', 'question', 'answer', 0);
+  const memory = new RecallMemory(host);
+  const first = memory.grade(key, true);
+  const second = memory.grade(key, false);
+  assert.deepEqual(await Promise.all([first, second]), [true, false]);
+  assert.equal(host.writes, 1);
+});
+
+void test('a prompt becomes due at the exact FSRS boundary across restarts', async () =>
+  check(
+    fc.asyncProperty(
+      fc.array(fc.boolean(), {minLength: 1, maxLength: 12}),
+      async answers => {
+        const host = storage();
+        const key = recallKey('note', 'question', 'answer', 1);
+        let now = Date.UTC(2026, 0, 1);
+        for (const [n, remembered] of answers.entries()) {
+          const memory = new RecallMemory(host, () => now);
+          await memory.load();
+          assert.ok(memory.due(key));
+          assert.ok(await memory.grade(key, remembered));
+          const step = host.records()[key] as {due: number; reps: number};
+          assert.ok(step.due > now);
+          assert.equal(step.reps, n + 1);
+          if (!n && remembered) assert.ok(step.due - now >= 86400000);
+          if (!remembered) assert.equal(step.due - now, 600000);
+          now = step.due - 1;
+          assert.equal(memory.due(key), false);
+          now++;
+        }
+      },
+    ),
+  ));
+
+void test('a malformed record cannot hide a prompt or poison the next review', async () => {
+  const host = storage();
+  const key = recallKey('source', 'clue', 'term', 0);
+  const peer = recallKey('source', 'clue', 'term', 1);
+  const memory = new RecallMemory(host);
+  assert.ok(await memory.grade(key, true));
+  const valid = host.records()[key] as Record<string, number>;
+  for (const entry of [
+    {stability: NaN},
+    {due: Infinity},
+    {difficulty: 11},
+    {state: 9},
+    {last_review: -1},
+    {reps: -1},
+    {text: 'answer'},
+    {lapses: 9},
+  ]) {
+    host.disk = {[field]: {[key]: valid, [peer]: {...valid, ...entry}}};
+    await memory.load();
+    assert.ok(!memory.due(key));
+    assert.ok(memory.due(peer));
+    assert.ok(await memory.grade(peer, false));
+    assert.doesNotMatch(JSON.stringify(host.records()), /answer/);
+    assert.deepEqual(host.records()[key], valid);
+  }
+});

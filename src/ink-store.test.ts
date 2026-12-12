@@ -1,12 +1,22 @@
-import {test} from 'node:test';
-import type {TestContext} from 'node:test';
 import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import fc from 'fast-check';
 import {InkStore, supportsInkStore} from './ink-store';
 import type {InkCanvas, InkStroke} from './ink-store';
+import {check} from './property';
 import type {TextAnchor} from './text-anchor';
 
-const stroke: InkStroke = {id: 'a', width: 2, points: [[10, 20]]};
-const textAnchor: TextAnchor = {
+type Data = Record<string, unknown>;
+const id = fc.string({minLength: 1, maxLength: 20});
+const mark = fc.record(
+  {
+    id,
+    width: fc.integer({min: 1, max: 20}),
+    points: fc.array(fc.tuple(fc.integer(), fc.integer()), {minLength: 1}),
+  },
+  {noNullPrototype: true},
+);
+const quote: TextAnchor = {
   quote: '关键词',
   prefix: '圈住',
   suffix: '之后',
@@ -14,14 +24,34 @@ const textAnchor: TextAnchor = {
   box: [10, 20, 54, 22],
   rows: 1,
 };
-type Data = Record<string, unknown>;
+const ink = (...strokes: unknown[]) => ({canvasLodInk: {version: 1, strokes}});
 
-function fixture(t: TestContext, data: Data = {}, file: object = {}) {
+function pane(file: object = {}, data: Data = {}) {
   let saves = 0;
+  let reads = 0;
+  let writes = 0;
+  let stopped = 0;
+  let resume = () => {};
   const nodes = new Map<
     string,
     {isEditing?: boolean; getData(): Data; setData(data: Data): void}
   >();
+  function card(id: string, fields: Data = {}) {
+    let value: Data = {id, ...fields};
+    const node = {
+      isEditing: false,
+      getData() {
+        reads++;
+        return value;
+      },
+      setData(next: Data) {
+        writes++;
+        value = next;
+      },
+    };
+    nodes.set(id, node);
+    return node;
+  }
   const canvas: InkCanvas = {
     data,
     nodes,
@@ -44,13 +74,7 @@ function fixture(t: TestContext, data: Data = {}, file: object = {}) {
       saves++;
     },
     addNode({id}) {
-      let card: Data = {id};
-      nodes.set(id, {
-        getData: () => card,
-        setData(value) {
-          card = value;
-        },
-      });
+      card(id);
     },
     removeNode({id}) {
       nodes.delete(id);
@@ -61,400 +85,416 @@ function fixture(t: TestContext, data: Data = {}, file: object = {}) {
     },
     importData() {},
   };
-  const store = new InkStore(canvas);
-  t.after(() => store.destroy());
-  return {canvas, nodes, store, saves: () => saves};
-}
-
-function changes(store: InkStore) {
+  const store = new InkStore(canvas, (_, cb) => {
+    resume = cb;
+    return () => {
+      stopped++;
+    };
+  });
   const batches: Array<ReadonlySet<string | undefined> | null> = [];
-  store.subscribe(dirty => batches.push(dirty && new Set(dirty)));
-  return batches;
+  store.subscribe(dirty => batches.push(dirty));
+  return {
+    canvas,
+    store,
+    card,
+    batches,
+    resume: () => resume(),
+    counts: () => ({reads, writes, saves, stopped}),
+    [Symbol.dispose]() {
+      store.destroy();
+    },
+  };
 }
 
-void test('ordinary saves skip all 5,000 cards and a stroke reads only its owner', async t => {
-  const {canvas, store, nodes} = fixture(t);
-  const reads = new Set<string>();
-  for (let i = 0; i < 5000; i++) {
-    const id = String(i);
-    let data: Data = {id};
-    nodes.set(id, {
-      getData() {
-        reads.add(id);
-        return data;
+void test('ordinary saves skip every card and changes read just their owner', () =>
+  check(
+    fc.asyncProperty(mark, fc.integer({min: 1, max: 10}), async (stroke, n) => {
+      using p = pane();
+      for (let i = 0; i < 5000; i++) p.card(String(i));
+      p.canvas.history.data.push({});
+      for (let i = 0; i < n; i++) p.canvas.requestSave();
+      await Promise.resolve();
+      assert.equal(p.counts().reads, 0);
+      assert.deepEqual(p.batches, []);
+      const nodeId = '4999';
+      assert.ok(p.store.add({...stroke, nodeId}));
+      await Promise.resolve();
+      assert.deepEqual(p.batches, [new Set([nodeId])]);
+      assert.deepEqual(p.store.strokesFor(nodeId), [{...stroke, nodeId}]);
+      assert.equal(p.counts().reads, 2);
+    }),
+    12,
+  ));
+
+void test('partial imports union dirty owners, replacements dominate and teardown cancels pending work', () =>
+  check(
+    fc.asyncProperty(mark, fc.array(id), async (stroke, ids) => {
+      using p = pane();
+      const {canvas, store, batches} = p;
+      const first = {id: stroke.id};
+      canvas.addNode!(first);
+      canvas.nodes.get(first.id)!.setData({...first, ...ink(stroke)});
+      for (const id of ids) canvas.importData({nodes: [first, {id}]}, false);
+      canvas.requestSave();
+      await Promise.resolve();
+      assert.deepEqual(batches, [new Set([first.id, ...ids])]);
+      assert.deepEqual(store.strokesFor(first.id), [
+        {...stroke, nodeId: first.id},
+      ]);
+      canvas.removeNode!(first);
+      await Promise.resolve();
+      assert.deepEqual(batches[1], new Set([first.id]));
+      assert.deepEqual(store.strokesFor(first.id), []);
+      const world: InkStroke[][] = [];
+      store.subscribe(() => world.push(store.strokesFor(undefined)));
+      for (const mode of ['replace', 'clear', 'destroy']) {
+        canvas.addNode!(first);
+        if (mode === 'replace') {
+          canvas.importData({nodes: []}, true);
+          canvas.data = ink(stroke);
+        } else {
+          if (mode === 'destroy') store.destroy();
+          canvas.clear();
+        }
+        canvas.addNode!(first);
+        await Promise.resolve();
+      }
+      assert.deepEqual(batches.slice(2), [null, null]);
+      assert.deepEqual(world, [[stroke], []]);
+    }),
+  ));
+
+void test('new schemas, invalid geometry, closed files and unwritable owners cause no mutation', () =>
+  check(
+    fc.property(
+      mark,
+      fc.integer({min: 2}),
+      fc.constantFrom(0, -1, Infinity, NaN),
+      (stroke, version, width) => {
+        const data = {canvasLodInk: {version, strokes: [stroke]}};
+        using p = pane({}, data);
+        const {store, canvas} = p;
+        assert.deepEqual(store.strokes(), []);
+        assert.ok(
+          !store.add({...stroke, id: 'x' + stroke.id}) && !store.remove(stroke),
+        );
+        assert.equal(canvas.data, data);
+        const duplicate = ink(stroke, {...stroke, width: stroke.width + 1});
+        canvas.data = duplicate;
+        assert.equal(store.remove(stroke), false);
+        assert.equal(canvas.data, duplicate);
+        canvas.data = {};
+        assert.ok(!store.add({...stroke, width}));
+        assert.ok(!store.add({...stroke, points: [[NaN, 0]]}));
+        const gap = structuredClone(stroke);
+        Reflect.deleteProperty(gap.points[0], 1);
+        assert.ok(!store.add(gap));
+        Reflect.deleteProperty(gap.points, 0);
+        assert.ok(!store.add(gap));
+        const card = {...stroke, nodeId: 'card'};
+        assert.ok(!store.add(card));
+        canvas.readonly = true;
+        assert.ok(!store.add(stroke));
+        canvas.readonly = false;
+        const file = canvas.view.file;
+        canvas.view.file = null;
+        assert.ok(!store.add(stroke));
+        canvas.view.file = file;
+        Reflect.deleteProperty(p.card('card', ink(stroke)), 'setData');
+        assert.deepEqual(store.strokesFor('card'), [card]);
+        assert.ok(!store.remove(card));
+        assert.deepEqual(canvas.history.data, []);
+        assert.deepEqual(canvas.data, {});
+        assert.equal(p.counts().saves, 0);
+        assert.ok(store.add(stroke));
+        assert.equal(p.counts().saves, 1);
       },
-      setData(value) {
-        data = value;
+    ),
+  ));
+
+void test('card round trips preserve text, anchors, custom fields, duplicates and pre-edit history', () =>
+  check(
+    fc.property(
+      mark,
+      fc.string(),
+      fc.jsonValue().map(value => structuredClone(value)),
+      fc.constantFrom(quote, null, undefined),
+      (stroke, text, custom, textAnchor) => {
+        const base = {text, custom, type: 'text'};
+        const stored =
+          textAnchor === undefined
+            ? stroke
+            : {
+                ...stroke,
+                textAnchor,
+                ...(textAnchor === null ? {underlineChecked: true} : {}),
+              };
+        using p = pane({}, {color: 'red'});
+        const note = p.card('a', base);
+        const added = {...stored, nodeId: 'a'} as InkStroke;
+        assert.ok(p.store.add(added));
+        assert.deepEqual(p.store.strokes(), [added]);
+        const withInk = {...base, ...ink(stored)};
+        assert.deepEqual(note.getData(), {id: 'a', ...withInk});
+        assert.ok(!p.store.add(added));
+        if (textAnchor !== undefined)
+          p.store.bindLegacy('a', new Map([[stroke.id, quote]]));
+        assert.deepEqual(p.store.strokes(), [added]);
+        assert.deepEqual(p.canvas.history.data, [
+          {color: 'red', nodes: [{id: 'a', ...base}]},
+        ]);
+        assert.ok(p.store.remove(added));
+        assert.deepEqual(note.getData(), {id: 'a', ...base});
+        assert.equal(p.counts().saves, 2);
+        using copy = pane();
+        const first = copy.card('a', withInk);
+        const second = copy.card('b', withInk);
+        const before = structuredClone({
+          nodes: [first.getData(), second.getData()],
+        });
+        assert.ok(copy.store.remove({...added, nodeId: 'b'}));
+        assert.deepEqual(first.getData(), before.nodes[0]);
+        assert.deepEqual(second.getData(), {id: 'b', ...base});
+        assert.deepEqual(copy.store.strokes(), [added]);
+        assert.deepEqual(copy.canvas.history.data, [before]);
       },
-    });
-  }
-  // An existing history entry avoids the host's initial board snapshot.
-  canvas.history.data.push({});
-  const batches = changes(store);
-  for (let i = 0; i < 3; i++) {
-    canvas.requestSave();
-    await Promise.resolve();
-  }
-  assert.equal(batches.length, 0);
-  assert.equal(reads.size, 0);
-  const mark = {...stroke, nodeId: '4999'};
-  assert.ok(store.add(mark));
-  await Promise.resolve();
-  assert.deepEqual(batches, [new Set(['4999'])]);
-  assert.deepEqual(store.strokesFor('4999'), [mark]);
-  assert.deepEqual(reads, new Set(['4999']));
-});
+    ),
+  ));
 
-void test('coalesces imported owners and clears deleted card ink', async t => {
-  const {canvas, store, nodes} = fixture(t);
-  const batches = changes(store);
-  canvas.addNode!({id: 'a'});
-  nodes
-    .get('a')!
-    .setData({id: 'a', canvasLodInk: {version: 1, strokes: [stroke]}});
-  canvas.importData({nodes: [{id: 'a'}, {id: 'b'}]}, false);
-  canvas.importData({nodes: [{id: 'b'}, {id: 'c'}]}, false);
-  canvas.requestSave();
-  await Promise.resolve();
-  assert.deepEqual(batches, [new Set(['a', 'b', 'c'])]);
-  assert.deepEqual(store.strokesFor('a'), [{...stroke, nodeId: 'a'}]);
-  canvas.removeNode!({id: 'a'});
-  await Promise.resolve();
-  assert.deepEqual(batches[1], new Set(['a']));
-  assert.deepEqual(store.strokesFor('a'), []);
-});
-
-void test('full imports and clear override pending and later partial changes', async t => {
-  const {canvas, store} = fixture(t);
-  const batches = changes(store);
-  const world: InkStroke[][] = [];
-  store.subscribe(() => world.push(store.strokesFor(undefined)));
-  canvas.addNode!({id: 'old'});
-  canvas.importData({nodes: []}, true);
-  // Canvas assigns top-level data after importData returns during undo.
-  canvas.data = {canvasLodInk: {version: 1, strokes: [stroke]}};
-  canvas.addNode!({id: 'new'});
-  await Promise.resolve();
-  canvas.removeNode!({id: 'new'});
-  canvas.clear();
-  canvas.addNode!({id: 'next'});
-  await Promise.resolve();
-  assert.deepEqual(batches, [null, null]);
-  assert.deepEqual(world, [[stroke], []]);
-});
-
-void test('notifies only matching panes of world and card ink changes', async t => {
-  const file = {};
-  const a = fixture(t, {}, file);
-  const b = fixture(t, {}, file);
-  const other = changes(fixture(t).store);
-  for (const pane of [a, b]) pane.canvas.addNode!({id: 'note'});
-  await Promise.resolve();
-  const first = changes(a.store);
-  const second = changes(b.store);
-  const mark = {...stroke, nodeId: 'note'};
-  assert.ok(a.store.add(mark));
-  await Promise.resolve();
-  assert.deepEqual(b.store.strokesFor('note'), [mark]);
-  assert.ok(b.store.add(stroke));
-  await Promise.resolve();
-  assert.deepEqual(a.store.strokesFor(undefined), [stroke]);
-  for (const batches of [first, second])
-    assert.deepEqual(batches, [new Set(['note']), new Set([undefined])]);
-  assert.deepEqual(other, []);
-});
-
-void test('destroy cancels pending work and stops watching the board', async t => {
-  const {canvas, store} = fixture(t);
-  const batches = changes(store);
-  canvas.importData({nodes: [{id: 'pending'}]}, false);
-  store.destroy();
-  canvas.clear();
-  await Promise.resolve();
-  assert.deepEqual(batches, []);
-});
-
-void test('preserves a newer ink schema without requesting a save', t => {
-  const data = {canvasLodInk: {version: 2, strokes: [stroke]}};
-  const {store, canvas, saves} = fixture(t, data);
-  assert.deepEqual(store.strokes(), []);
-  assert.equal(store.add({...stroke, id: 'b'}), false);
-  assert.equal(store.remove(stroke), false);
-  assert.equal(canvas.data, data);
-  assert.equal(saves(), 0);
-});
-
-void test('stores a new text anchor on its card and drops that reference with the stroke', t => {
-  const {store, nodes} = fixture(t);
-  let data: Data = {text: '圈住关键词之后', id: 'card'};
-  nodes.set('card', {
-    getData: () => data,
-    setData: value => {
-      data = value;
-    },
-  });
-  const mark = {...stroke, nodeId: 'card', textAnchor};
-  assert.equal(store.add(mark), true);
-  assert.deepEqual(store.strokes(), [mark]);
-  assert.deepEqual(data.canvasLodInk, {
-    version: 1,
-    strokes: [{...stroke, textAnchor}],
-  });
-  assert.equal(store.remove(mark), true);
-  assert.deepEqual(data, {text: '圈住关键词之后', id: 'card'});
-});
-
-void test('binds legacy rings and underlines once, and preserves reviewed or unknown ink', t => {
-  const file = {};
-  const a = fixture(t, {}, file);
-  const b = fixture(t, {}, file);
-  const shapes = [
-    {...stroke, id: 'old', custom: 'keep'},
-    {...stroke, id: 'line', textAnchor: null},
-    {...stroke, id: 'divider', textAnchor: null},
-    {...stroke, id: 'free', textAnchor: null, underlineChecked: true},
-    {...stroke, id: 'future', textAnchor: {version: 'other'}},
-  ];
-  function note() {
-    let data: Data = {
-      id: 'card',
-      type: 'text',
-      text: '圈住关键词之后',
-      canvasLodInk: {version: 1, strokes: shapes, extra: 'keep'},
-    };
-    return {
-      isEditing: false,
-      getData: () => data,
-      setData: (value: Data) => {
-        data = value;
+void test('one migration upgrades only surviving legacy strokes on both sides of the undo cursor', () =>
+  check(
+    fc.property(
+      mark,
+      fc.uniqueArray(id, {minLength: 2, maxLength: 12}),
+      fc.string(),
+      (stroke, ids, custom) => {
+        const file = {};
+        using p = pane(file);
+        using peer = pane(file);
+        const raw = [
+          {...stroke, id: 'old', custom},
+          {...stroke, id: 'line', textAnchor: null},
+          {...stroke, id: 'free', textAnchor: null},
+          {...stroke, id: 'checked', textAnchor: null, underlineChecked: true},
+          {...stroke, id: 'future', textAnchor: {version: 2}},
+        ];
+        const expected = [
+          {...raw[0], textAnchor: quote},
+          {...raw[1], textAnchor: quote},
+          {...raw[2], underlineChecked: true},
+          ...raw.slice(3),
+        ];
+        const fields = (strokes: unknown[]) => ({
+          canvasLodInk: {version: 1, strokes, custom},
+        });
+        const snapshot = (text: string, strokes: unknown[]) => ({
+          nodes: ids.map(id => ({id, text, ...fields(strokes)})),
+        });
+        const matches = new Map(
+          raw.map(s => [s.id, s.id === 'free' ? null : quote]),
+        );
+        const updates = new Map(ids.map(id => [id, matches]));
+        for (const id of ids) {
+          p.card(id, {text: 'now', ...fields(raw)});
+          peer.card(id, {text: 'pending', ...fields(raw)}).isEditing = true;
+        }
+        const absent = {nodes: ids.map(id => ({id}))};
+        const old = snapshot('old', raw);
+        p.canvas.history.data = [
+          'before',
+          absent,
+          old,
+          p.canvas.getData(),
+          snapshot('redo', raw),
+        ];
+        p.canvas.history.replace = s => {
+          p.canvas.history.data[3] = s;
+        };
+        p.store.bindLegacyBatch(updates);
+        for (const n of peer.canvas.nodes.values()) n.isEditing = false;
+        p.canvas.readonly = true;
+        p.store.bindLegacyBatch(updates);
+        assert.equal(p.counts().saves, 0);
+        p.canvas.readonly = false;
+        p.store.bindLegacyBatch(updates);
+        p.store.bindLegacyBatch(updates);
+        assert.equal(p.counts().saves, 1);
+        assert.equal(peer.counts().saves, 0);
+        assert.deepEqual(p.canvas.history.data, [
+          'before',
+          absent,
+          snapshot('old', expected),
+          snapshot('now', expected),
+          snapshot('redo', expected),
+        ]);
+        assert.deepEqual(old, snapshot('old', raw));
+        assert.deepEqual(peer.canvas.getData(), snapshot('pending', expected));
+        assert.deepEqual(
+          p.store.strokesFor(ids[0]).map(s => s.textAnchor),
+          [quote, quote, null, null, null],
+        );
       },
-    };
-  }
-  const first = note(),
-    second = note();
-  a.nodes.set('card', first);
-  b.nodes.set('card', second);
-  a.canvas.history.data.push('before', a.canvas.getData());
-  const matches = new Map(
-    shapes.map(s => [s.id, s.id === 'divider' ? null : textAnchor]),
+    ),
+  ));
+
+void test('only matching panes see ink, preserving unrelated edits even across a broken peer', t => {
+  const warn = t.mock.method(console, 'warn', () => {});
+  return check(
+    fc.asyncProperty(mark, id, fc.string(), async (stroke, nodeId, custom) => {
+      const file = {};
+      using origin = pane(file);
+      using broken = pane(file);
+      using peer = pane(file, {custom});
+      using other = pane();
+      for (const p of [origin, broken, peer]) p.card(nodeId);
+      const card = {...stroke, nodeId};
+      const start = warn.mock.callCount();
+      broken.canvas.nodes.get(nodeId)!.setData = () => {
+        throw Error('closed editor');
+      };
+      assert.ok(origin.store.add(card));
+      await Promise.resolve();
+      assert.deepEqual(peer.store.strokesFor(nodeId), [card]);
+      assert.ok(peer.store.add(stroke));
+      await Promise.resolve();
+      assert.deepEqual(origin.store.strokesFor(undefined), [stroke]);
+      for (const p of [origin, peer])
+        assert.deepEqual(p.batches, [new Set([nodeId]), new Set([undefined])]);
+      assert.ok(origin.store.remove(stroke));
+      assert.deepEqual(peer.store.strokesFor(undefined), []);
+      assert.equal(peer.canvas.data.custom, custom);
+      for (const p of [origin, peer, broken]) p.card(nodeId, ink(stroke));
+      broken.canvas.nodes.get(nodeId)!.setData = () => {
+        throw Error('closed editor');
+      };
+      origin.store.bindLegacy(nodeId, new Map([[stroke.id, quote]]));
+      assert.deepEqual(peer.store.strokesFor(nodeId), [
+        {...card, textAnchor: quote},
+      ]);
+      Object.defineProperty(broken.canvas.view, 'file', {
+        get() {
+          throw Error('detached');
+        },
+      });
+      assert.ok(origin.store.remove(card));
+      await Promise.resolve();
+      assert.deepEqual(peer.store.strokes(), []);
+      assert.equal(warn.mock.callCount() - start, 3);
+      assert.equal(origin.counts().saves, 4);
+      assert.equal(peer.counts().saves, 1);
+      assert.deepEqual(other.batches, []);
+      assert.deepEqual(other.store.strokes(), []);
+      assert.equal(other.counts().saves, 0);
+    }),
   );
-  second.isEditing = true;
-  a.store.bindLegacy('card', matches);
-  assert.equal(a.saves(), 0);
-  second.isEditing = false;
-  a.store.bindLegacy('card', matches);
-  a.store.bindLegacy('card', matches);
-  const expected = {
-    version: 1,
-    strokes: [
-      {...shapes[0], textAnchor},
-      {...shapes[1], textAnchor},
-      {...shapes[2], underlineChecked: true},
-      ...shapes.slice(3),
-    ],
-    extra: 'keep',
-  };
-  assert.deepEqual(first.getData().canvasLodInk, expected);
-  assert.deepEqual(second.getData().canvasLodInk, expected);
-  assert.equal(a.saves(), 1);
-  assert.equal(b.saves(), 0);
-  assert.deepEqual(a.canvas.history.data, ['before', a.canvas.getData()]);
-  assert.deepEqual(
-    a.store.strokes().map(s => s.textAnchor),
-    [textAnchor, textAnchor, null, null, null],
-  );
 });
 
-void test('a new free card stroke stays geometric across later legacy checks', t => {
-  const {store, nodes, saves} = fixture(t);
-  let data: Data = {id: 'card', text: '原文'};
-  nodes.set('card', {
-    getData: () => data,
-    setData: next => {
-      data = next;
-    },
-  });
-  store.add({...stroke, nodeId: 'card', textAnchor: null});
-  store.bindLegacy('card', new Map([[stroke.id, textAnchor]]));
-  assert.equal(saves(), 1);
-  assert.deepEqual(store.strokes()[0], {
-    ...stroke,
-    nodeId: 'card',
-    textAnchor: null,
-    underlineChecked: true,
-  });
-});
-
-void test('keeps an upgraded ring on both sides of the current undo cursor', t => {
-  const {canvas, nodes, store, saves} = fixture(t);
-  const note = (text: string, ink: object) => ({id: 'note', text, ...ink});
-  const drawn = {canvasLodInk: {version: 1, strokes: [stroke]}};
-  const bound = {
-    canvasLodInk: {version: 1, strokes: [{...stroke, textAnchor}]},
-  };
-  let data: Data = note('now', drawn);
-  nodes.set('note', {
-    getData: () => data,
-    setData: value => {
-      data = value;
-    },
-  });
-  const board = (node: Data) => ({nodes: [node]});
-  const noInk = board(note('without ring', {}));
-  canvas.history.data = [
-    noInk,
-    board(note('old', drawn)),
-    board(data),
-    board(note('redo', drawn)),
-  ];
-  canvas.history.replace = snapshot => {
-    canvas.history.data[2] = snapshot;
-  };
-  const matches = new Map([[stroke.id, textAnchor]]);
-  canvas.readonly = true;
-  store.bindLegacy('note', matches);
-  assert.equal(saves(), 0);
-  canvas.readonly = false;
-  store.bindLegacy('note', matches);
-  assert.deepEqual(canvas.history.data, [
-    noInk,
-    board(note('old', bound)),
-    board(note('now', bound)),
-    board(note('redo', bound)),
-  ]);
-});
-
-void test('card ink round trips without dropping markdown, other fields, or the pre-stroke undo snapshot', t => {
-  const {store, nodes, canvas, saves} = fixture(t, {color: 'red'});
-  const note = {id: 'note', type: 'text', text: '## Original', custom: 3};
-  let card: Data = note;
-  nodes.set(note.id, {
-    getData: () => card,
-    setData(data) {
-      card = data;
-    },
-  });
-  const mark = {...stroke, nodeId: note.id};
-  assert.equal(store.add(mark), true);
-  assert.deepEqual(store.strokes(), [mark]);
-  assert.deepEqual(card, {
-    ...note,
-    canvasLodInk: {version: 1, strokes: [stroke]},
-  });
-  assert.deepEqual(canvas.history.data[0], {color: 'red', nodes: [note]});
-  assert.equal(store.add(mark), false);
-  assert.equal(store.remove(mark), true);
-  assert.deepEqual(card, note);
-  assert.equal(saves(), 2);
-});
-
-void test('aborts a stroke if its card is gone, the board is locked, or its file is closed', t => {
-  const {store, canvas, saves} = fixture(t);
-  assert.equal(store.add({...stroke, nodeId: 'deleted'}), false);
-  canvas.readonly = true;
-  assert.equal(store.add(stroke), false);
-  canvas.readonly = false;
-  canvas.view.file = null;
-  assert.equal(store.add(stroke), false);
-  assert.deepEqual(canvas.history.data, []);
-  assert.deepEqual(canvas.data, {});
-  assert.equal(saves(), 0);
-});
-
-void test('updates ink in panes of the same file while preserving their unrelated edits', t => {
-  const file = {};
-  const origin = fixture(t, {}, file);
-  const peer = fixture(t, {custom: 'pending edit'}, file);
-  const other = fixture(t);
-  assert.equal(origin.store.add(stroke), true);
-  assert.deepEqual(peer.store.strokes(), [stroke]);
-  assert.equal(peer.canvas.data.custom, 'pending edit');
-  assert.deepEqual(other.store.strokes(), []);
-  assert.equal(peer.store.remove(stroke), true);
-  assert.deepEqual(origin.store.strokes(), []);
-  assert.equal(origin.saves(), 1);
-  assert.equal(peer.saves(), 1);
-  assert.equal(other.saves(), 0);
-});
-
-void test('erasing ink on a duplicate preserves the original card and undo snapshot', t => {
-  const {store, nodes, canvas} = fixture(t);
-  const canvasLodInk = {version: 1, strokes: [{...stroke, textAnchor}]};
-  for (const id of ['original', 'copy']) {
-    let card: Data = {id, custom: 'keep', canvasLodInk};
-    nodes.set(id, {
-      getData: () => card,
-      setData(data) {
-        card = data;
+void test('deferred edits merge once with the latest text or expire on undo, close, deletion or switch', () =>
+  check(
+    fc.asyncProperty(
+      mark,
+      fc.string(),
+      fc.uniqueArray(id, {minLength: 1}),
+      fc.constantFrom(
+        'resume',
+        'source undo',
+        'undo',
+        'source close',
+        'close',
+        'replace',
+        'delete',
+        'switch',
+        'source switch',
+        'clear',
+      ),
+      async (stroke, text, ids, action) => {
+        const file = {};
+        using source = pane(file);
+        using peer = pane(file);
+        const nodeId = 'card';
+        const initial = {text: 'old', ...ink({...stroke, id: '-'})};
+        source.card(nodeId, initial);
+        const node = peer.card(nodeId, initial);
+        node.isEditing = true;
+        const temp = {...stroke, nodeId, id: 'temp'};
+        const keep = ids.map(id => ({...stroke, nodeId, id: '+' + id}));
+        assert.ok(source.store.add(temp) && source.store.remove(temp));
+        assert.ok(source.store.remove({...temp, id: '-'}));
+        for (const mark of keep) assert.ok(source.store.add(mark));
+        await Promise.resolve();
+        assert.equal(peer.counts().writes, 0);
+        node.setData({...initial, text, custom: 42});
+        node.isEditing = false;
+        peer.canvas.readonly = true;
+        peer.resume();
+        assert.equal(peer.counts().writes, 1);
+        peer.canvas.readonly = false;
+        if (action === 'undo') peer.canvas.importData({}, true);
+        if (action === 'source undo') source.canvas.importData({}, true);
+        if (action === 'close') peer.store.destroy();
+        if (action === 'source close') source.store.destroy();
+        if (action === 'replace') peer.canvas.addNode!({id: nodeId});
+        if (action === 'delete') peer.canvas.removeNode!({id: nodeId});
+        if (action === 'switch') peer.canvas.view.file = {};
+        if (action === 'source switch') source.canvas.view.file = {};
+        if (action === 'clear') peer.canvas.clear();
+        peer.resume();
+        peer.resume();
+        assert.equal(peer.counts().stopped, 1);
+        assert.equal(source.counts().saves, keep.length + 3);
+        assert.equal(peer.counts().saves, 0);
+        assert.equal(node.getData().text, text);
+        assert.equal(node.getData().custom, 42);
+        if (action === 'resume') {
+          assert.equal(peer.counts().writes, 2);
+          assert.deepEqual(peer.store.strokesFor(nodeId), keep);
+        } else {
+          assert.equal(peer.counts().writes, 1);
+          assert.equal(peer.canvas.history.data.length, 0);
+        }
       },
-    });
-  }
-  const before = structuredClone([...nodes.values()].map(n => n.getData()));
-  const copy = store.strokes().find(s => s.nodeId === 'copy');
-  assert.ok(copy);
-  assert.equal(store.remove(copy), true);
-  assert.deepEqual(store.strokes(), [
-    {...stroke, textAnchor, nodeId: 'original'},
-  ]);
-  assert.deepEqual(nodes.get('original')!.getData(), before[0]);
-  assert.deepEqual(nodes.get('copy')!.getData(), {id: 'copy', custom: 'keep'});
-  assert.deepEqual(canvas.history.data, [{nodes: before}]);
-});
+    ),
+  ));
 
-void test('ink requires both replacement hooks and restores the first on a partial failure', t => {
-  const {canvas, store, saves} = fixture(t);
-  store.destroy();
-  const original = Object.getOwnPropertyDescriptor(canvas, 'importData');
-  Object.defineProperty(canvas, 'clear', {configurable: false});
-  assert.equal(supportsInkStore(canvas), false);
-  assert.throws(() => new InkStore(canvas), /cannot watch clear/);
-  assert.deepEqual(
-    Object.getOwnPropertyDescriptor(canvas, 'importData'),
-    original,
-  );
-  assert.equal(saves(), 0);
-});
-
-void test('ink works without optional node, legacy history and unused host methods', async t => {
-  const {canvas, store, saves} = fixture(t);
-  store.destroy();
-  delete canvas.addNode;
-  delete canvas.removeNode;
-  delete canvas.history.replace;
-  assert.ok(supportsInkStore(canvas));
-  const ink = new InkStore(canvas);
-  t.after(() => ink.destroy());
-  const batches = changes(ink);
-  assert.ok(ink.add(stroke));
-  canvas.importData({nodes: [{id: 'card'}]}, false);
-  await Promise.resolve();
-  assert.deepEqual(batches, [new Set([undefined, 'card'])]);
-  assert.equal(saves(), 1);
-});
-
-void test('unloading ink leaves newer hooks intact and restores inherited methods', t => {
-  const {canvas, store} = fixture(t);
-  store.destroy();
-  const fromPrototype = Object.create(canvas) as InkCanvas;
-  const ink = new InkStore(fromPrototype);
-  const external = () => undefined;
-  fromPrototype.clear = external;
-  assert.notEqual(fromPrototype.importData, canvas.importData);
-  ink.destroy();
-  ink.destroy();
-  assert.equal(fromPrototype.clear, external);
-  assert.equal(Object.hasOwnProperty.call(fromPrototype, 'importData'), false);
-});
-
-void test('unwritable cards do not prevent drawing on the board or get edited', t => {
-  const {nodes, store, saves} = fixture(t);
-  const card = {id: 'card', canvasLodInk: {version: 1, strokes: [stroke]}};
-  const node = {getData: () => card, setData: () => undefined};
-  Reflect.deleteProperty(node, 'setData');
-  nodes.set('card', node);
-  assert.deepEqual(store.strokesFor('card'), [{...stroke, nodeId: 'card'}]);
-  assert.equal(store.remove({...stroke, nodeId: 'card'}), false);
-  assert.equal(saves(), 0);
-  assert.equal(store.add(stroke), true);
-  assert.equal(saves(), 1);
-});
+void test('mandatory hooks roll back, optional hooks can be absent, unload preserves newer or inherited methods', () =>
+  check(
+    fc.asyncProperty(
+      mark,
+      fc.constantFrom('importData', 'clear'),
+      async (stroke, key) => {
+        using p = pane();
+        const c = p.canvas;
+        p.store.destroy();
+        delete c.addNode;
+        delete c.removeNode;
+        delete c.history.replace;
+        assert.ok(supportsInkStore(c));
+        const inherited = Object.create(c) as InkCanvas;
+        const store = new InkStore(inherited);
+        const dirty: unknown[] = [];
+        store.subscribe(change => dirty.push(change));
+        assert.ok(store.add(stroke));
+        inherited.importData({nodes: [{id: stroke.id}]}, false);
+        await Promise.resolve();
+        assert.deepEqual(dirty, [new Set([undefined, stroke.id])]);
+        const external = () => {};
+        inherited[key] = external;
+        store.destroy();
+        store.destroy();
+        assert.equal(inherited[key], external);
+        assert.equal(
+          Object.prototype.hasOwnProperty.call(
+            inherited,
+            key === 'clear' ? 'importData' : 'clear',
+          ),
+          false,
+        );
+        Object.defineProperty(c, key, {configurable: false});
+        const before = Object.getOwnPropertyDescriptors(c);
+        assert.ok(!supportsInkStore(c));
+        assert.throws(() => new InkStore(c), /cannot watch/);
+        assert.deepEqual(Object.getOwnPropertyDescriptors(c), before);
+        assert.equal(p.counts().saves, 1);
+      },
+    ),
+  ));

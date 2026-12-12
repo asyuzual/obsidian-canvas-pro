@@ -1,7 +1,1 @@
-module.exports = [
-  'main.js',
-  'test-dist/',
-  'dist/',
-  'node_modules/',
-  'esbuild.config.mjs',
-];
+module.exports = ['main.js', 'test-dist/', 'dist/', 'node_modules/'];

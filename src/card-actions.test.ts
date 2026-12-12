@@ -1,5 +1,7 @@
-import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import fc from 'fast-check';
+import {check} from './property';
 import {
   canUseCards,
   canCopyCards,
@@ -11,29 +13,47 @@ import {
 } from './card-actions';
 import type {CardCanvas} from './card-actions';
 
-function card(id: string, x = 0, type = 'text') {
-  const data = {
-    id,
-    type,
-    x,
-    y: 0,
-    width: 100,
-    height: 60,
-    canvasLodInk: {version: 1, strokes: [{id: 'stroke'}]},
-  };
-  return {
-    id,
-    isEditing: false,
-    getData: () => data,
-    getBBox: () => ({minX: x, minY: 0, maxX: x + 100, maxY: 60}),
-  };
-}
+const shapes = fc.record({
+  x: fc.integer({min: -50000, max: 50000}),
+  width: fc.integer({min: 1, max: 2000}),
+  height: fc.integer({min: 1, max: 2000}),
+  stroke: fc.string(),
+  hidden: fc.boolean(),
+});
+const fail = (): never => {
+  throw Error('blocked');
+};
+const payload = 'obsidian/canvas';
+const saved = ['flush', 'import', 'save', 'flush'];
 
-function fixture() {
-  const a = card('a'),
-    b = card('b', 140),
-    group = card('g', 0, 'group');
+function fixture(shape: fc.OneOfValue<[typeof shapes]>) {
+  const {x, width, height, stroke, hidden} = shape;
+  const dx = width + 40;
+  const dy = height + 40;
+  function card(id: string, left = x, type = 'text') {
+    const data = {
+      id,
+      type,
+      x: left,
+      y: 0,
+      width,
+      height,
+      canvasLodBorderless: hidden,
+      canvasLodInk: {version: 1, strokes: [{id: stroke}]},
+    };
+    return {
+      id,
+      isEditing: false,
+      getData: () => data,
+      getBBox: () => ({minX: left, minY: 0, maxX: left + width, maxY: height}),
+    };
+  }
+  const a = card('a');
+  const b = card('b', x + dx);
+  const group = card('g', x, 'group');
   const selection = new Set([a]);
+  const nodes = new Map([a, b, group].map(n => [n.id, n]));
+  const edges = new Map([['edge', {id: 'edge', fromNode: 'a', toNode: 'b'}]]);
   const calls: string[] = [];
   const clipboard = new Map<string, string>();
   let write: ((e: ClipboardEvent) => void) | undefined;
@@ -44,6 +64,7 @@ function fixture() {
       write = handler;
     },
     removeEventListener(type: string, handler: typeof write) {
+      assert.equal(type, 'copy');
       assert.equal(handler, write);
       write = undefined;
     },
@@ -68,20 +89,18 @@ function fixture() {
     wrapperEl: host as unknown as HTMLElement,
     readonly: false,
     selection,
-    nodes: new Map([a, b, group].map(n => [n.id, n])),
+    nodes,
+    edges,
     getContainingNodes: () => [group, a, b],
     getIntersectingNodes: () => [],
-    getSelectionData(items) {
-      const nodes = [...items].map(n => (n as typeof a).getData());
-      return {
-        nodes,
-        edges:
-          items.has(a) && items.has(b)
-            ? [{id: 'edge', fromNode: 'a', toNode: 'b'}]
-            : [],
-        center: {x: 50, y: 30},
-      };
-    },
+    getSelectionData: items => ({
+      nodes: [...items].map(n => (n as typeof a).getData()),
+      edges: [...edges.values()].filter(
+        e =>
+          items.has(nodes.get(e.fromNode)!) && items.has(nodes.get(e.toNode)!),
+      ),
+      center: {x: x + width / 2, y: height / 2},
+    }),
     cloneData(data, offset) {
       for (const node of data.nodes) {
         node.id += '2';
@@ -98,22 +117,16 @@ function fixture() {
     importData(data, replace) {
       assert.equal(replace, false);
       calls.push('import');
-      return new Set(data.nodes.map(n => card(n.id, n.x)));
+      for (const node of data.nodes) nodes.set(node.id, card(node.id, node.x));
+      for (const edge of data.edges) edges.set(edge.id, edge);
     },
-    selectAll(items) {
-      calls.push([...items].map(n => n.id).join(','));
-    },
-    requestSave() {
-      calls.push('save');
-    },
-    requestPushHistory: {
-      run() {
-        calls.push('flush');
-      },
-    },
+    selectAll: items => calls.push([...items].map(n => n.id).join(',')),
+    requestSave: () => calls.push('save'),
+    requestPushHistory: {run: () => calls.push('flush')},
   };
   return {
     canvas,
+    edges,
     selection,
     a,
     b,
@@ -122,262 +135,335 @@ function fixture() {
     calls,
     clipboard,
     doc,
+    x,
+    dx,
+    dy,
     listening: () => !!write,
   };
 }
 
-void test('duplicates the group once, preserves ink, and selects the new cards in one save', () => {
-  const {canvas, selection, group, a, calls} = fixture();
-  selection.add(group);
-  const original = structuredClone(a.getData());
-  const insert = canvas.importData;
-  canvas.importData = (data, replace) => {
-    assert.deepEqual(
-      data.nodes.map(n => n.x),
-      [280, 280, 420],
+// Generate a fresh native canvas per case, including on shrink and replay.
+function cardProperty<T>(
+  name: string,
+  input: fc.Arbitrary<T>,
+  verify: (board: ReturnType<typeof fixture>, input: T) => void,
+) {
+  void test(name, t => {
+    t.mock.method(console, 'warn', () => {});
+    check(
+      fc.property(shapes, input, (shape, sample) =>
+        verify(fixture(shape), sample),
+      ),
     );
-    assert.deepEqual(data.nodes[0], {...original, id: 'a2', x: 280});
-    assert.deepEqual(data.edges, [{id: 'edge2', fromNode: 'a2', toNode: 'b2'}]);
-    return insert(data, replace);
-  };
-  assert.equal(duplicateCards(canvas), true);
-  assert.deepEqual(calls, ['flush', 'import', 'save', 'flush', 'a2,g2,b2']);
-  assert.deepEqual(a.getData(), original);
-});
+  });
+}
 
-void test('uses a free neighbor, then the end of a crowded row', () => {
-  const {canvas, b} = fixture();
-  const positions: number[][] = [];
-  canvas.getIntersectingNodes = box => (box.minX > 0 ? [b] : []);
-  canvas.panIntoView = box => positions.push([box.minX, box.minY]);
-  assert.ok(duplicateCards(canvas));
-  canvas.getIntersectingNodes = () => [b];
-  assert.ok(duplicateCards(canvas));
-  assert.deepEqual(positions, [
-    [0, 100],
-    [280, 0],
-  ]);
-});
+cardProperty(
+  'a group is copied once with all internal edges, positions and ink',
+  fc.tuple(fc.boolean(), fc.integer({min: 0, max: 6})),
+  (
+    {canvas, selection, group, a, b, calls, dx, edges},
+    [includeChild, count],
+  ) => {
+    for (let i = 0; i < count; i++)
+      edges.set(String(i), {
+        id: String(i),
+        fromNode: 'b',
+        toNode: i % 2 ? 'b' : 'a',
+      });
+    if (!includeChild) selection.clear();
+    selection.add(group);
+    const cards = new Set([...selection, a, b]);
+    const original = structuredClone(canvas.getSelectionData(cards));
+    const insert = canvas.importData;
+    canvas.importData = (data, replace) => {
+      assert.deepEqual(
+        data.nodes,
+        original.nodes.map(n => ({...n, id: n.id + '2', x: n.x + 2 * dx})),
+      );
+      assert.deepEqual(
+        data.edges,
+        original.edges.map(e => ({
+          id: e.id + '2',
+          fromNode: e.fromNode + '2',
+          toNode: e.toNode + '2',
+        })),
+      );
+      return insert(data, replace);
+    };
+    assert.equal(duplicateCards(canvas), true);
+    assert.deepEqual(calls, [
+      ...saved,
+      [...cards].map(n => n.id + '2').join(','),
+    ]);
+    assert.deepEqual(canvas.getSelectionData(cards), original);
+  },
+);
 
-void test('copies the native Canvas payload and leaves subsequent text copies alone', () => {
-  const {canvas, clipboard, calls, a, b, selection, listening} = fixture();
-  selection.add(b);
-  assert.ok(copyCards(canvas));
-  assert.deepEqual([...clipboard.keys()], ['obsidian/canvas']);
-  assert.deepEqual(
-    JSON.parse(clipboard.get('obsidian/canvas')!),
-    canvas.getSelectionData(new Set([a, b])),
-  );
-  assert.deepEqual(calls, ['prevent']);
-  assert.equal(listening(), false);
-});
+cardProperty(
+  'the first vacant neighbor wins, then the far end of the intersecting row',
+  fc.integer({min: 0, max: 4}),
+  ({x, canvas, b, dx, dy}, blocked) => {
+    let visited = 0;
+    canvas.getIntersectingNodes = () => (visited++ < blocked ? [b] : []);
+    let position: number[] = [];
+    canvas.panIntoView = box => {
+      position = [box.minX - x, box.minY];
+    };
+    assert.ok(duplicateCards(canvas));
+    assert.deepEqual(
+      position,
+      [
+        [dx, 0],
+        [0, dy],
+        [-dx, 0],
+        [0, -dy],
+        [2 * dx, 0],
+      ][blocked],
+    );
+  },
+);
 
-void test('cleans up after clipboard denial and refuses to copy without focus', () => {
-  const {doc, canvas, listening, host} = fixture();
-  host.focus = () => {};
-  assert.equal(copyCards(canvas), false);
-  doc.activeElement = host;
-  doc.execCommand = () => {
-    throw new Error('denied');
-  };
-  assert.throws(() => copyCards(canvas), /denied/);
-  assert.equal(listening(), false);
-});
+cardProperty(
+  'capability probes and blocked selections never mutate cards or clipboard',
+  fc.subarray(['editing', 'pen', 'locked', 'detached', 'edge', 'empty'], {
+    minLength: 1,
+  }),
+  ({canvas, a, host, selection, calls, clipboard}, flags) => {
+    a.isEditing = flags.includes('editing');
+    host.classList.contains = () => flags.includes('pen');
+    canvas.readonly = flags.includes('locked');
+    host.isConnected = !flags.includes('detached');
+    if (flags.includes('empty') || flags.includes('edge')) selection.clear();
+    if (flags.includes('edge')) selection.add({...a, id: 'edge'});
+    assert.ok(supportsCardCopy(canvas) && supportsCardDuplicate(canvas));
+    for (const fn of [
+      canCopyCards,
+      canDuplicateCards,
+      copyCards,
+      duplicateCards,
+    ])
+      assert.equal(fn(canvas), false);
+    assert.equal(canUseCards({}), false);
+    assert.deepEqual(calls, []);
+    assert.equal(clipboard.size, 0);
+  },
+);
 
-void test('ignores text editing, pen mode, locked boards, detached views and edges alone', () => {
-  const {canvas, a, host, selection, calls, clipboard} = fixture();
-  for (const block of [
-    () => {
-      a.isEditing = true;
-    },
-    () => {
-      a.isEditing = false;
-      host.classList.contains = () => true;
-    },
-    () => {
-      host.classList.contains = () => false;
-      canvas.readonly = true;
-    },
-    () => {
-      canvas.readonly = false;
-      host.isConnected = false;
-    },
-    () => {
-      host.isConnected = true;
-      selection.clear();
-      selection.add(card('edge'));
-    },
-    () => {
-      selection.clear();
-    },
-  ]) {
-    block();
+cardProperty(
+  'availability checks do not serialize healthy selections and fail closed on broken getters',
+  fc.constantFrom('selection', 'nodes', 'wrapperEl', 'readonly'),
+  ({canvas, a, b, selection}, key) => {
+    selection.add(b);
+    a.getData = b.getData = fail;
+    assert.ok(canCopyCards(canvas) && canDuplicateCards(canvas));
+    Object.defineProperty(canvas, key, {get: fail});
+    assert.equal(canCopyCards(canvas), false);
+    assert.equal(canDuplicateCards(canvas), false);
+  },
+);
+
+cardProperty(
+  'only groups require containment and no editing child may be copied',
+  fc.constantFrom('missing', 'broken', 'editing'),
+  ({canvas, selection, b, group, calls}, kind) => {
+    if (kind === 'editing') b.isEditing = true;
+    else
+      Object.defineProperty(
+        canvas,
+        'getContainingNodes',
+        kind === 'broken' ? {get: fail} : {value: undefined},
+      );
+    assert.ok(copyCards(canvas) && duplicateCards(canvas));
+    const before = [...calls];
+    selection.add(group);
     assert.equal(copyCards(canvas), false);
     assert.equal(duplicateCards(canvas), false);
-  }
-  assert.equal(canUseCards({}), false);
-  assert.deepEqual(calls, []);
-  assert.equal(clipboard.size, 0);
-});
+    assert.deepEqual(calls, before);
+  },
+);
 
-void test('refuses to import colliding node IDs', () => {
-  const {canvas, calls} = fixture();
-  canvas.cloneData = data => data;
-  assert.equal(duplicateCards(canvas), false);
-  assert.deepEqual(calls, []);
-});
-
-void test('desktop menus use the native copy route without a browser gesture', () => {
-  const {canvas, doc, calls, selection, group, listening} = fixture();
-  Object.assign(doc, {
-    defaultView: {
-      electron: {
-        remote: {
-          getCurrentWebContents: () => ({
-            copy: () => {
-              calls.push('native');
-            },
-          }),
-        },
-      },
-    },
-  });
-  doc.execCommand = () => {
-    throw new Error('no user gesture');
-  };
-  assert.ok(copyCards(canvas));
-  assert.deepEqual(calls, ['native']);
-  selection.clear();
-  selection.add(group);
-  assert.ok(copyCards(canvas));
-  assert.deepEqual(calls, ['native', 'g,a,b', 'native']);
-  assert.equal(listening(), false);
-});
-
-void test('capability reports do not depend on a selection, lock or edit state', () => {
-  const {canvas, selection} = fixture();
-  selection.clear();
-  canvas.readonly = true;
-  assert.ok(supportsCardCopy(canvas));
-  assert.ok(supportsCardDuplicate(canvas));
-  assert.equal(canCopyCards(canvas), false);
-  assert.equal(canDuplicateCards(canvas), false);
-});
-
-void test('missing mutation APIs leave native cross-board clipboard data intact', () => {
-  for (const key of [
-    'cloneData',
-    'importData',
-    'selectAll',
-    'requestSave',
-    'requestPushHistory',
-    'getIntersectingNodes',
-  ]) {
-    const {canvas, clipboard, calls, selection, b} = fixture();
+const mutations = [
+  'cloneData',
+  'importData',
+  'selectAll',
+  'requestSave',
+  'requestPushHistory',
+  'getIntersectingNodes',
+];
+cardProperty(
+  'a missing mutation API still allows a scoped copy with the exact native payload',
+  fc.subarray(mutations, {minLength: 1}),
+  ({canvas, selection, b, doc, clipboard, calls, listening, host}, missing) => {
     selection.add(b);
-    Object.defineProperty(canvas, key, {
-      get() {
-        throw Error('unsupported');
-      },
-    });
+    for (const key of missing) Object.defineProperty(canvas, key, {get: fail});
     assert.equal(canDuplicateCards(canvas), false);
     assert.equal(duplicateCards(canvas), false);
     assert.ok(copyCards(canvas));
+    assert.deepEqual([...clipboard.keys()], [payload]);
     assert.deepEqual(
-      JSON.parse(clipboard.get('obsidian/canvas')!),
+      JSON.parse(clipboard.get(payload)!),
       canvas.getSelectionData(selection),
     );
     assert.deepEqual(calls, ['prevent']);
-  }
-});
-
-void test('missing clipboard support does not disable duplicate or write the clipboard', () => {
-  const {canvas, doc, calls, clipboard} = fixture();
-  Reflect.deleteProperty(doc, 'execCommand');
-  assert.equal(canCopyCards(canvas), false);
-  assert.equal(copyCards(canvas), false);
-  assert.ok(duplicateCards(canvas));
-  assert.deepEqual(calls, ['flush', 'import', 'save', 'flush', 'a2']);
-  assert.equal(clipboard.size, 0);
-});
-
-void test('restricted desktop bridges fall back to a scoped native Canvas payload', () => {
-  for (const remote of [
-    {
-      get getCurrentWebContents() {
-        throw Error('blocked');
-      },
-    },
-    {
-      getCurrentWebContents() {
-        throw Error('blocked');
-      },
-    },
-    {
-      getCurrentWebContents: () => ({
-        copy() {
-          throw Error('blocked');
-        },
-      }),
-    },
-  ]) {
-    const {canvas, doc, clipboard, listening} = fixture();
-    Object.assign(doc, {defaultView: {electron: {remote}}});
-    assert.ok(copyCards(canvas));
-    assert.ok(clipboard.has('obsidian/canvas'));
     assert.equal(listening(), false);
-  }
-});
+    host.focus = () => {};
+    doc.activeElement = null;
+    assert.equal(copyCards(canvas), false);
+    doc.activeElement = host;
+    doc.execCommand = fail;
+    assert.throws(() => copyCards(canvas), /blocked/);
+    assert.equal(listening(), false);
+  },
+);
 
-void test('only selected groups require the containment API', () => {
-  const {canvas, selection, group, calls} = fixture();
-  Reflect.deleteProperty(canvas, 'getContainingNodes');
-  assert.ok(copyCards(canvas));
-  assert.ok(duplicateCards(canvas));
-  const before = [...calls];
-  selection.add(group);
-  assert.equal(copyCards(canvas), false);
-  assert.equal(duplicateCards(canvas), false);
-  assert.deepEqual(calls, before);
-});
+const bridges = fc.constantFrom(
+  'native',
+  'getter',
+  'method',
+  'denied',
+  'incomplete',
+  'absent',
+);
+cardProperty(
+  'desktop copy expands groups and restricted bridges fall back only to a complete browser API',
+  fc.tuple(bridges, fc.boolean(), fc.boolean()),
+  (
+    {canvas, doc, selection, group, calls, clipboard, listening},
+    [kind, grouped, browser],
+  ) => {
+    const copy = kind === 'native' ? () => calls.push('native') : fail;
+    const remote = {
+      getCurrentWebContents: () => (kind === 'incomplete' ? {} : {copy}),
+    };
+    if (kind === 'getter')
+      Object.defineProperty(remote, 'getCurrentWebContents', {get: fail});
+    if (kind === 'method') remote.getCurrentWebContents = fail;
+    if (kind !== 'absent')
+      Object.assign(doc, {defaultView: {electron: {remote}}});
+    if (!browser) Reflect.deleteProperty(doc, 'execCommand');
+    if (kind === 'native' && browser) doc.execCommand = fail;
+    if (grouped) {
+      selection.clear();
+      selection.add(group);
+    }
+    const available = kind === 'native' || kind === 'denied' || browser;
+    assert.equal(canCopyCards(canvas), available);
+    assert.equal(copyCards(canvas), kind === 'native' || browser);
+    assert.equal(clipboard.has(payload), kind !== 'native' && browser);
+    assert.equal(listening(), false);
+    if (kind === 'native')
+      assert.deepEqual(calls, grouped ? ['g,a,b', 'native'] : ['native']);
+    if (!available) {
+      assert.ok(duplicateCards(canvas));
+      assert.deepEqual(calls, [...saved, grouped ? 'g2,a2,b2' : 'a2']);
+    }
+  },
+);
 
-void test('a broken selection getter disables both actions without throwing', () => {
-  const {canvas} = fixture();
-  Object.defineProperty(canvas, 'selection', {
-    get() {
-      throw Error('unsupported');
-    },
-  });
-  assert.equal(canCopyCards(canvas), false);
-  assert.equal(canDuplicateCards(canvas), false);
-});
+const faults = fc.constantFrom(
+  'node',
+  'missing',
+  'twin',
+  'lost',
+  'duplicate',
+  'from',
+  'to',
+  'loop',
+  'inverted',
+  'geometry',
+  'snapshot',
+  'edge',
+);
+const collision = fc.constantFrom('edge', 'occupied', 'g', 'a2', '');
+cardProperty(
+  'rejects corrupted snapshots and clones before history, import or save',
+  fc.tuple(faults, collision),
+  ({canvas, selection, b, calls, edges}, [fault, id]) => {
+    selection.add(b);
+    edges.set('occupied', {id: 'occupied', fromNode: 'b', toNode: 'g'});
+    if (fault === 'duplicate')
+      edges.set('another', {...edges.get('edge')!, id: 'another'});
+    const clone = canvas.cloneData;
+    const read = canvas.getSelectionData;
+    if (fault === 'snapshot')
+      canvas.getSelectionData = items => ({...read(items), nodes: []});
+    canvas.cloneData = (source, offset) => {
+      const data = clone(source, offset);
+      const [first, second] = data.nodes;
+      const [edge] = data.edges;
+      if (fault === 'node') first.id = 'a';
+      if (fault === 'missing') data.nodes.pop();
+      if (fault === 'twin') first.id = second.id;
+      if (fault === 'geometry') first.x = Infinity;
+      if (fault === 'lost') data.edges.length = 0;
+      if (fault === 'duplicate') data.edges[1].id = edge.id;
+      if (fault === 'from') edge.fromNode = 'a';
+      if (fault === 'to') edge.toNode = 'not-found';
+      if (fault === 'loop') edge.toNode = first.id;
+      if (fault === 'inverted')
+        [edge.fromNode, edge.toNode] = [second.id, first.id];
+      if (fault === 'edge') edge.id = id;
+      return data;
+    };
+    assert.equal(duplicateCards(canvas), false);
+    assert.deepEqual(calls, []);
+  },
+);
 
-void test('command availability checks avoid reading healthy card payloads', () => {
-  const {canvas, a} = fixture();
-  let reads = 0;
-  const get = a.getData;
-  a.getData = () => {
-    reads++;
-    return get();
-  };
-  assert.ok(canCopyCards(canvas));
-  assert.ok(canDuplicateCards(canvas));
-  assert.equal(reads, 0);
-});
+const outcome = fc.constantFrom(
+  'none',
+  'one',
+  'no-edge',
+  'rewired',
+  'complete',
+);
+const result = fc.constantFrom('throw', 'empty', 'void', 'claimed');
+const access = fc.constantFrom('map', 'models', 'selection');
+cardProperty(
+  'import success depends on stored nodes and directed edges, never the host return value',
+  fc.tuple(outcome, result, access),
+  ({canvas, selection, a, b, calls, edges}, [stored, reply, route]) => {
+    selection.add(b);
+    const insert = canvas.importData;
+    if (route === 'selection') delete canvas.edges;
+    canvas.importData = (data, replace) => {
+      if (stored !== 'none') {
+        if (stored === 'one') data.nodes.pop();
+        if (stored === 'one' || stored === 'no-edge') data.edges.length = 0;
+        if (stored === 'rewired') data.edges[0].toNode = 'a2';
+        insert(data, replace);
+        if (route === 'models')
+          canvas.edges = new Map(
+            [...edges].map(([id, e]) => [id, {getData: () => e}]),
+          );
+      }
+      if (reply === 'throw') fail();
+      if (reply === 'claimed') return new Set([{...a, id: 'a2'}]);
+      if (reply === 'empty') return new Set();
+      return undefined;
+    };
+    const expected =
+      stored === 'none' ? false : stored === 'complete' ? true : 'partial';
+    assert.equal(duplicateCards(canvas), expected);
+    assert.deepEqual(
+      calls,
+      stored === 'none'
+        ? ['flush']
+        : [...saved, stored === 'one' ? 'a2' : 'a2,b2'],
+    );
+  },
+);
 
-void test('malformed native clones cannot alter the board or history', () => {
-  const {canvas, b, selection, calls} = fixture();
-  selection.add(b);
-  canvas.cloneData = data => {
-    for (const node of data.nodes) node.id = 'same-id';
-    return data;
-  };
-  assert.equal(duplicateCards(canvas), false);
-  canvas.cloneData = data => {
-    data.nodes.pop();
-    data.nodes[0].id = 'new-id';
-    return data;
-  };
-  assert.equal(duplicateCards(canvas), false);
-  assert.deepEqual(calls, []);
-});
+cardProperty(
+  'a failed save or history update never retries the insertion or suppresses the other step',
+  fc.boolean(),
+  ({canvas, calls}, save) => {
+    if (save) canvas.requestSave = fail;
+    else
+      canvas.requestPushHistory.run = () =>
+        calls.length ? fail() : calls.push('flush');
+    assert.equal(duplicateCards(canvas), 'unconfirmed');
+    assert.deepEqual(calls, ['flush', 'import', save ? 'flush' : 'save', 'a2']);
+  },
+);

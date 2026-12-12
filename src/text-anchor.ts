@@ -13,6 +13,19 @@ export interface TextAnchor {
   guard?: [number, number, number];
 }
 
+const CONTEXT = 64;
+
+// Array.every skips holes, which would permit missing guard or box entries.
+function tuple(
+  value: unknown,
+  length: number,
+  valid: (n: number) => boolean,
+): value is number[] {
+  if (!Array.isArray(value) || value.length !== length) return false;
+  for (const n of value) if (!valid(n)) return false;
+  return true;
+}
+
 export function isTextAnchor(value: unknown): value is TextAnchor {
   const a = value as Partial<TextAnchor> | null;
   return !!(
@@ -20,20 +33,20 @@ export function isTextAnchor(value: unknown): value is TextAnchor {
     typeof a.quote === 'string' &&
     a.quote.length &&
     typeof a.prefix === 'string' &&
-    a.prefix.length <= 64 &&
+    a.prefix.length <= CONTEXT &&
     typeof a.suffix === 'string' &&
-    a.suffix.length <= 64 &&
+    a.suffix.length <= CONTEXT &&
     (a.guard === undefined ||
-      (Array.isArray(a.guard) &&
-        a.guard.length === 3 &&
-        a.guard.every(n => Number.isInteger(n) && n >= 1 && n <= 65))) &&
+      tuple(
+        a.guard,
+        3,
+        n => Number.isInteger(n) && n >= 1 && n <= CONTEXT + 1,
+      )) &&
     Number.isSafeInteger(a.offset) &&
     a.offset! >= 0 &&
     Number.isSafeInteger(a.rows) &&
     a.rows! > 0 &&
-    Array.isArray(a.box) &&
-    a.box.length === 4 &&
-    a.box.every(Number.isFinite) &&
+    tuple(a.box, 4, Number.isFinite) &&
     a.box[2] > 0 &&
     a.box[3] > 0
   );
@@ -43,12 +56,13 @@ interface Run {
   node: Text;
   start: number;
   // DOM offsets for each UTF-16 code unit in the whitespace-independent quote.
-  offsets: number[];
+  offsets?: number[];
+  length: number;
 }
 
 function union(a: Box, b: Box): Box {
-  const x = Math.min(a[0], b[0]),
-    y = Math.min(a[1], b[1]);
+  const x = Math.min(a[0], b[0]);
+  const y = Math.min(a[1], b[1]);
   return [
     x,
     y,
@@ -71,16 +85,16 @@ function loopBox(points: Point[]): Box | undefined {
   let box: Box = [points[0][0], points[0][1], 0, 0];
   let area = 0;
   for (let i = 0; i < points.length; i++) {
-    const [x, y] = points[i],
-      next = points[(i + 1) % points.length];
+    const [x, y] = points[i];
+    const next = points[(i + 1) % points.length];
     box = union(box, [x, y, 0, 0]);
     area +=
       (x - points[0][0]) * (next[1] - points[0][1]) -
       (y - points[0][1]) * (next[0] - points[0][0]);
   }
   const [, , w, h] = box;
-  const first = points[0],
-    last = points[points.length - 1];
+  const first = points[0];
+  const last = points[points.length - 1];
   if (
     !w ||
     !h ||
@@ -116,15 +130,15 @@ function underlineBox(points: Point[]): Box | undefined {
 function inside(x: number, y: number, polygon: Point[]) {
   let hit = false;
   for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
-    const [ax, ay] = polygon[i],
-      [bx, by] = polygon[j];
+    const [ax, ay] = polygon[i];
+    const [bx, by] = polygon[j];
     if (ay > y !== by > y && x < ((bx - ax) * (y - ay)) / (by - ay) + ax)
       hit = !hit;
   }
   return hit;
 }
 
-type Quote = Pick<TextAnchor, 'prefix' | 'suffix' | 'quote'>;
+type Quote = Omit<TextAnchor, 'rows' | 'box'>;
 
 function* occurrences(text: string, quote: string) {
   if (!quote) return;
@@ -164,14 +178,11 @@ function context(text: string, pos: number, anchor: Quote): Point {
 /** Remember how much context distinguishes the circled copy from all other
  * copies. If that copy is deleted, the remaining ones cannot inherit its ink. */
 export function describeQuote(text: string, start: number, end: number) {
-  const selector: Pick<
-    TextAnchor,
-    'prefix' | 'suffix' | 'offset' | 'quote' | 'guard'
-  > = {
+  const selector: Quote = {
     quote: text.slice(start, end),
     offset: start,
-    prefix: text.slice(Math.max(0, start - 64), start),
-    suffix: text.slice(end, end + 64),
+    prefix: text.slice(Math.max(0, start - CONTEXT), start),
+    suffix: text.slice(end, end + CONTEXT),
   };
   let guard: TextAnchor['guard'];
   for (const pos of occurrences(text, selector.quote)) {
@@ -181,33 +192,46 @@ export function describeQuote(text: string, start: number, end: number) {
     guard[0] = Math.max(guard[0], l + 1);
     guard[1] = Math.max(guard[1], r + 1);
     guard[2] = Math.max(guard[2], Math.min(l, r) + 1);
+    // An indistinguishable copy maximizes all three thresholds.
+    if (l === selector.prefix.length && r === selector.suffix.length) break;
   }
   if (guard) selector.guard = guard;
   return selector;
 }
 
-export function locateText(
-  text: string,
-  anchor: ReturnType<typeof describeQuote>,
-): number | undefined {
-  let best: number | undefined,
-    score = -1;
+function distinguished({guard}: Quote, left: number, right: number) {
+  return (
+    !guard ||
+    left >= guard[0] ||
+    right >= guard[1] ||
+    Math.min(left, right) >= guard[2]
+  );
+}
+
+export function locateText(text: string, anchor: Quote): number | undefined {
+  const {prefix, quote, suffix} = anchor;
+  if (!quote || !distinguished(anchor, prefix.length, suffix.length)) return;
+  // Complete contexts are precisely the candidates with the maximum score.
+  // Check overlapping occurrences too. A tie must remain ambiguous.
+  if (anchor.guard || quote.length <= 4) {
+    const block = prefix + quote + suffix;
+    const first = text.indexOf(block);
+    if (first >= 0)
+      return text.indexOf(block, first + 1) < 0
+        ? first + prefix.length
+        : undefined;
+  }
+  let best: number | undefined;
+  let score = -1;
   for (const pos of occurrences(text, anchor.quote)) {
     const [left, right] = context(text, pos, anchor);
-    const guard = anchor.guard;
-    if (
-      guard &&
-      left < guard[0] &&
-      right < guard[1] &&
-      Math.min(left, right) < guard[2]
-    )
-      continue;
+    if (!distinguished(anchor, left, right)) continue;
     const current = left + right;
     if (
       !current &&
-      (anchor.prefix || anchor.suffix) &&
-      (anchor.prefix || pos !== 0) &&
-      (anchor.suffix || pos + anchor.quote.length !== text.length)
+      (prefix || suffix) &&
+      (prefix || pos !== 0) &&
+      (suffix || pos + quote.length !== text.length)
     )
       continue;
     if (current > score) {
@@ -220,16 +244,43 @@ export function locateText(
   // Adjacent identical words can leave the surviving word at the old offset.
   // If the old neighbours now touch, the deletion explains the text better.
   if (
-    best !== undefined &&
     anchor.guard &&
-    score < anchor.prefix.length + anchor.suffix.length &&
-    text.includes(anchor.prefix + anchor.suffix)
+    score >= 0 &&
+    score < prefix.length + suffix.length &&
+    text.includes(prefix + suffix)
   )
     return;
   return best;
 }
 
-type TextSpan = [start: number, end: number];
+type TextSpan = readonly [start: number, end: number];
+
+/** Geometry can change with no text edits. Keep only the current card text
+ * and weakly held selectors. Never cache DOM ranges or pixel coordinates. */
+export class TextLookup {
+  private text = '';
+  private entries = new WeakMap<
+    Quote,
+    {
+      key: string;
+      span?: TextSpan;
+    }
+  >();
+
+  locate(text: string, anchor: Quote): TextSpan | undefined {
+    if (text !== this.text) {
+      this.entries = new WeakMap();
+      this.text = text;
+    }
+    const {quote, prefix, suffix, guard} = anchor;
+    const key = JSON.stringify([quote, prefix, suffix, guard]);
+    const previous = this.entries.get(anchor);
+    if (previous?.key === key) return previous.span;
+    const span = locateTextRange(text, anchor);
+    this.entries.set(anchor, {key, span});
+    return span;
+  }
+}
 
 /** Find each end independently. Its surrounding text still exists when words
  * are inserted between the two ends. Keep ties so we can decline ambiguous
@@ -253,9 +304,10 @@ function strongestEdges(
 
 export function locateTextRange(
   text: string,
-  anchor: ReturnType<typeof describeQuote>,
+  anchor: Quote,
 ): TextSpan | undefined {
   const {quote, prefix, suffix} = anchor;
+  if (!distinguished(anchor, prefix.length, suffix.length)) return;
   const exact = locateText(text, anchor);
   const original: TextSpan | undefined =
     exact === undefined ? undefined : [exact, exact + quote.length];
@@ -282,10 +334,9 @@ export function locateTextRange(
   )
     return original;
   if (anchor.guard) {
-    const left = prefix ? starts.strength : 0,
-      right = suffix ? ends.strength : 0;
-    const [l, r, both] = anchor.guard;
-    if (left < l && right < r && Math.min(left, right) < both) return original;
+    const left = prefix ? starts.strength : 0;
+    const right = suffix ? ends.strength : 0;
+    if (!distinguished(anchor, left, right)) return original;
     if (
       left + right < prefix.length + suffix.length &&
       text.includes(prefix + suffix)
@@ -323,28 +374,12 @@ export function locateTextRange(
   return [start, end];
 }
 
-const skipText = [
-  'script',
-  'style',
-  'button',
-  'svg',
-  'mjx-container',
-  '.math-block',
-  '.internal-embed',
-  '.frontmatter',
-  '.metadata-container',
-  '.collapse-indicator',
-  '.heading-collapse-indicator',
-  '.list-collapse-indicator',
-  '[aria-hidden="true"]',
-  '[hidden]',
-  '.cm-formatting',
-  '.cm-hmd-list-indent',
-  '.cm-indent',
-  '.cm-widgetBuffer',
-  '.cm-fold-indicator',
-  '.cm-lineNumbers',
-].join(',');
+const skipText =
+  'script,style,button,svg,mjx-container,.math-block,.internal-embed,' +
+  '.frontmatter,.metadata-container,.collapse-indicator,' +
+  '.heading-collapse-indicator,.list-collapse-indicator,[aria-hidden="true"],' +
+  '[hidden],.cm-formatting,.cm-hmd-list-indent,.cm-indent,.cm-widgetBuffer,' +
+  '.cm-fold-indicator,.cm-lineNumbers';
 
 /** A single layout pass can resolve all the marks in one card. Range rectangles
  * are measured in the owning document and converted to card-content units. */
@@ -356,6 +391,7 @@ export class CardTextLayout {
   constructor(
     root: HTMLElement,
     private readonly toLocal: ToLocal,
+    private readonly lookup = new TextLookup(),
   ) {
     const doc = root.ownerDocument;
     this.range = doc.createRange();
@@ -368,31 +404,35 @@ export class CardTextLayout {
     for (let n = walk.nextNode(); n; n = walk.nextNode()) {
       const node = n as Text;
       const value = node.data;
-      const offsets: number[] = [];
-      // Whitespace can appear as a paragraph, a soft wrap or literal source
-      // indentation in the editor. The neighbouring glyphs identify the text.
-      for (let i = 0; i < value.length; i++)
-        if (!/[\s\u200B\uFEFF]/u.test(value[i])) offsets.push(i);
-      if (!offsets.length) continue;
-      this.runs.push({node, start: offset, offsets});
-      offset += offsets.length;
-      chunks.push(value.replace(/[\s\u200B\uFEFF]/gu, ''));
+      // Runs without spaces already have the desired UTF-16 offsets.
+      const clean = value.replace(/[\s\u200B]/gu, '');
+      const length = clean.length;
+      if (!length) continue;
+      let offsets: number[] | undefined;
+      if (length !== value.length) {
+        offsets = [];
+        for (let i = 0; i < value.length; i++)
+          if (value[i] === clean[offsets.length]) offsets.push(i);
+      }
+      this.runs.push({node, start: offset, length, offsets});
+      offset += length;
+      chunks.push(clean);
     }
     this.text = chunks.join('');
   }
 
   private box(r: DOMRect): Box | undefined {
     if (!(r.width > 0 && r.height > 0)) return;
-    const a = this.toLocal(r.left, r.top),
-      b = this.toLocal(r.right, r.bottom);
+    const a = this.toLocal(r.left, r.top);
+    const b = this.toLocal(r.right, r.bottom);
     if (a && b && b[0] > a[0] && b[1] > a[1])
       return [a[0], a[1], b[0] - a[0], b[1] - a[1]];
     return undefined;
   }
 
   private setRange(run: Run, from: number, to: number) {
-    this.range.setStart(run.node, run.offsets[from]);
-    this.range.setEnd(run.node, run.offsets[to - 1] + 1);
+    this.range.setStart(run.node, run.offsets?.[from] ?? from);
+    this.range.setEnd(run.node, (run.offsets?.[to - 1] ?? to - 1) + 1);
   }
 
   /** Discard whole runs and groups of glyphs outside the stroke before
@@ -414,16 +454,27 @@ export class CardTextLayout {
       visit(run, from, mid);
       visit(run, mid, to);
     };
-    for (const run of this.runs) visit(run, 0, run.offsets.length);
+    for (const run of this.runs) visit(run, 0, run.length);
     return found;
   }
 
   private lines(start: number, end: number): Box[] {
     const boxes: Box[] = [];
-    for (const run of this.runs) {
+    // Runs partition the normalized text. Seek the first overlapping run
+    // once per stroke rather than revisiting every preceding paragraph.
+    let low = 0;
+    let high = this.runs.length;
+    while (low < high) {
+      const mid = Math.floor((low + high) / 2);
+      const run = this.runs[mid];
+      if (run.start + run.length <= start) low = mid + 1;
+      else high = mid;
+    }
+    for (let i = low; i < this.runs.length; i++) {
+      const run = this.runs[i];
       if (run.start >= end) break;
-      const from = Math.max(0, start - run.start),
-        to = Math.min(run.offsets.length, end - run.start);
+      const from = Math.max(0, start - run.start);
+      const to = Math.min(run.length, end - run.start);
       if (from >= to) continue;
       this.setRange(run, from, to);
       for (const r of Array.from(this.range.getClientRects())) {
@@ -460,14 +511,14 @@ export class CardTextLayout {
     const bounds = underlineBox(points);
     if (!bounds) return;
     const [left, top, width, height] = bounds;
-    const right = left + width,
-      bottom = top + height;
+    const right = left + width;
+    const bottom = top + height;
     const found = this.markedOffsets(
       ([x, y, w, h]) =>
         x <= right && x + w >= left && y <= bottom && y + 1.35 * h >= top,
       ([x, y, w, h]) => {
-        const center = x + w / 2,
-          baselineEdge = y + h;
+        const center = x + w / 2;
+        const baselineEdge = y + h;
         return (
           center >= left &&
           center <= right &&
@@ -492,8 +543,8 @@ export class CardTextLayout {
 
   private anchorFor(found: number[]): TextAnchor | undefined {
     if (!found.length) return;
-    const start = found[0],
-      end = found[found.length - 1] + 1;
+    const start = found[0];
+    const end = found[found.length - 1] + 1;
     // A free sketch covering disjoint words on adjacent lines has no unique
     // text range. Leave it in card coordinates.
     if (end - start !== found.length) return;
@@ -505,7 +556,7 @@ export class CardTextLayout {
   }
 
   project(anchor: TextAnchor, points: Point[]): Point[][] | undefined {
-    const span = locateTextRange(this.text, anchor);
+    const span = this.lookup.locate(this.text, anchor);
     if (!span) return;
     const lines = this.lines(...span);
     if (!lines.length) return;

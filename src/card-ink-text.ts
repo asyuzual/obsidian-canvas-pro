@@ -1,12 +1,13 @@
 import {Cleanup} from './lifecycle';
 import {cardPreview} from './native-zoom';
-import {CardTextLayout} from './text-anchor';
+import {CardTextLayout, TextLookup} from './text-anchor';
 import type {Point} from './text-anchor';
 
 /** Text ranges live in the preview document or the editor iframe. Both are
  * mapped into the scrolling SVG group's card-local coordinate system. */
 export class CardInkText {
   private readonly win: Window;
+  private readonly lookup = new TextLookup();
   private readonly cleanup = new Cleanup();
   private readonly inner: MutationObserver;
   private readonly resize?: ResizeObserver;
@@ -43,31 +44,20 @@ export class CardInkText {
         )
           this.schedule();
       });
-      this.cleanup.add(() => this.inner.disconnect());
       if (typeof win.ResizeObserver === 'function') {
         this.resize = new win.ResizeObserver(() => this.schedule());
         this.cleanup.add(() => this.resize?.disconnect());
         this.resize.observe(node);
       }
-      node.addEventListener('scroll', this.syncScroll, true);
-      this.cleanup.add(() =>
-        node.removeEventListener('scroll', this.syncScroll, true),
-      );
-      node.addEventListener('load', this.schedule, true);
-      this.cleanup.add(() =>
-        node.removeEventListener('load', this.schedule, true),
-      );
-      const fonts = node.ownerDocument.fonts;
-      fonts?.addEventListener('loadingdone', this.schedule);
-      this.cleanup.add(() =>
-        fonts?.removeEventListener('loadingdone', this.schedule),
-      );
-      this.cleanup.add(() =>
-        this.doc?.removeEventListener('scroll', this.syncScroll, true),
-      );
-      this.cleanup.add(() =>
-        this.doc?.fonts?.removeEventListener('loadingdone', this.schedule),
-      );
+      const listeners = new win.AbortController();
+      this.cleanup.add(() => listeners.abort());
+      const options = {capture: true, signal: listeners.signal};
+      node.addEventListener('scroll', this.syncScroll, options);
+      node.addEventListener('load', this.schedule, options);
+      node.ownerDocument.fonts?.addEventListener('loadingdone', this.schedule, {
+        signal: listeners.signal,
+      });
+      this.cleanup.add(() => this.detachEditor());
       this.cleanup.add(() => this.win.cancelAnimationFrame(this.pending));
       this.sync();
     } catch (error) {
@@ -90,15 +80,17 @@ export class CardInkText {
   };
 
   private readonly syncScroll = () => {
-    const transform =
-      'translate(' +
-      -(this.scroller?.scrollLeft ?? 0) +
-      ',' +
-      -(this.scroller?.scrollTop ?? 0) +
-      ')';
+    const {scrollLeft = 0, scrollTop = 0} = this.scroller ?? {};
+    const transform = `translate(${-scrollLeft},${-scrollTop})`;
     if (this.group.getAttribute('transform') !== transform)
       this.group.setAttribute('transform', transform);
   };
+
+  private detachEditor() {
+    this.inner.disconnect();
+    this.doc?.removeEventListener('scroll', this.syncScroll, true);
+    this.doc?.fonts?.removeEventListener('loadingdone', this.schedule);
+  }
 
   private sync() {
     const editing = this.node.classList.contains('is-editing');
@@ -109,9 +101,7 @@ export class CardInkText {
       : null;
     const doc = this.frame?.contentDocument ?? null;
     if (this.doc !== doc) {
-      this.inner.disconnect();
-      this.doc?.removeEventListener('scroll', this.syncScroll, true);
-      this.doc?.fonts?.removeEventListener('loadingdone', this.schedule);
+      this.detachEditor();
       this.doc = doc;
       doc?.addEventListener('scroll', this.syncScroll, true);
       doc?.fonts?.addEventListener('loadingdone', this.schedule);
@@ -163,7 +153,7 @@ export class CardInkText {
         inverse.b * x + inverse.d * y + inverse.f,
       ];
     };
-    return new CardTextLayout(this.root, toLocal);
+    return new CardTextLayout(this.root, toLocal, this.lookup);
   }
 
   destroy() {

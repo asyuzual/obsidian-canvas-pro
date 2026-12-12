@@ -5,10 +5,10 @@ import {cardPreview} from './native-zoom';
 import {isTextAnchor} from './text-anchor';
 import type {CardTextLayout, TextAnchor, Point} from './text-anchor';
 
-type BindLegacy = (
-  id: string,
-  anchors: ReadonlyMap<string, TextAnchor | null>,
-) => void;
+type LegacyBatch = Map<string, ReadonlyMap<string, TextAnchor | null>>;
+type Grid = Map<string, InkStroke[]>;
+const CELL = 192;
+const MARGIN = 64;
 type Anchor = string | undefined;
 
 export interface InkCanvas {
@@ -25,6 +25,7 @@ function pathData(points: readonly Point[]): string {
 
 /** Each surface shares its native parent's pan, zoom, stacking and clipping. */
 class Surface {
+  private grid?: Grid | null;
   readonly svg: SVGSVGElement;
   readonly group: SVGGElement;
   private readonly paths = new Map<
@@ -65,6 +66,7 @@ class Surface {
     reflow = false,
     project?: (stroke: InkStroke, previous?: Point[][]) => Point[][],
   ) {
+    this.grid = undefined;
     const ids = new Set<string>();
     for (const stroke of strokes) {
       ids.add(stroke.id);
@@ -98,10 +100,65 @@ class Surface {
     }
   }
 
-  touches(stroke: InkStroke, at: Point, tolerance: number) {
-    return this.paths
-      .get(stroke.id)
-      ?.contours.some(points => near(points, at, tolerance + stroke.width / 2));
+  // Index actual rendered contours, including text reflow. Expand each box
+  // once so a sample only visits one cell. Bound memory for extreme paths.
+  private buildGrid(strokes: readonly InkStroke[]): Grid | null {
+    const grid: Grid = new Map();
+    for (const stroke of strokes) {
+      const contours = this.paths.get(stroke.id)?.contours;
+      if (!contours?.length) continue;
+      let left = Infinity;
+      let right = -Infinity;
+      let top = Infinity;
+      let bottom = -Infinity;
+      for (const points of contours) {
+        for (const [x, y] of points) {
+          left = Math.min(left, x);
+          right = Math.max(right, x);
+          top = Math.min(top, y);
+          bottom = Math.max(bottom, y);
+        }
+      }
+      // One extra unit covers floating point rounding on normal canvas coordinates.
+      const pad = MARGIN + stroke.width / 2 + 1;
+      const x0 = Math.floor((left - pad) / CELL);
+      const x1 = Math.floor((right + pad) / CELL);
+      const y0 = Math.floor((top - pad) / CELL);
+      const y1 = Math.floor((bottom + pad) / CELL);
+      if (
+        ![left, right, top, bottom, pad].every(v => Math.abs(v) < 2 ** 40) ||
+        (x1 - x0 + 1) * (y1 - y0 + 1) > 32
+      )
+        return null;
+      for (let x = x0; x <= x1; x++) {
+        for (let y = y0; y <= y1; y++) {
+          const key = x + ',' + y;
+          const bucket = grid.get(key);
+          if (bucket) bucket.push(stroke);
+          else grid.set(key, [stroke]);
+        }
+      }
+    }
+    return grid;
+  }
+
+  hit(strokes: readonly InkStroke[], at: Point, tolerance: number) {
+    if (strokes.length >= 32 && Math.abs(tolerance) <= MARGIN) {
+      if (this.grid === undefined) this.grid = this.buildGrid(strokes);
+      if (this.grid) {
+        const key = Math.floor(at[0] / CELL) + ',' + Math.floor(at[1] / CELL);
+        strokes = this.grid.get(key) ?? [];
+      }
+    }
+    for (let i = strokes.length - 1; i >= 0; i--) {
+      const stroke = strokes[i];
+      const contours = this.paths.get(stroke.id)?.contours;
+      if (
+        contours?.some(points => near(points, at, tolerance + stroke.width / 2))
+      )
+        return stroke;
+    }
+    return undefined;
   }
 
   destroy() {
@@ -170,13 +227,13 @@ class CardSurface extends Surface {
       return false;
     // Preview can virtualize long notes. Only decide on a stroke once its
     // whole path is inside the rendered card's text viewport.
-    const rect = preview.getBoundingClientRect(),
-      m = this.group.getScreenCTM();
+    const rect = preview.getBoundingClientRect();
+    const m = this.group.getScreenCTM();
     return (
       !!m &&
       stroke.points.every(([x, y]) => {
-        const cx = m.a * x + m.c * y + m.e,
-          cy = m.b * x + m.d * y + m.f;
+        const cx = m.a * x + m.c * y + m.e;
+        const cy = m.b * x + m.d * y + m.f;
         return (
           cx >= rect.left &&
           cx <= rect.right &&
@@ -230,10 +287,12 @@ class CardSurface extends Surface {
 function near(points: Point[], [x, y]: Point, tolerance: number) {
   const r = tolerance ** 2;
   for (let i = 0; i < points.length; i++) {
-    const [ax, ay] = points[Math.max(0, i - 1)];
-    const [bx, by] = points[i];
-    const dx = bx - ax,
-      dy = by - ay;
+    const a = points[Math.max(0, i - 1)];
+    const b = points[i];
+    const ax = a[0];
+    const ay = a[1];
+    const dx = b[0] - ax;
+    const dy = b[1] - ay;
     const len = dx * dx + dy * dy;
     const t = len
       ? Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / len))
@@ -244,10 +303,14 @@ function near(points: Point[], [x, y]: Point, tolerance: number) {
 }
 
 export class InkLayer {
+  private batch?: LegacyBatch;
   private readonly world: Surface;
   private readonly cards = new Map<string, CardSurface>();
   private readonly groups = new Map<Anchor, InkStroke[]>();
-  private marked = new WeakMap<Node, string>();
+  // Known owners include unmarked cards under the eraser. Weak keys let
+  // Canvas detach and replace its DOM without retaining old elements.
+  private ownerIds = new WeakMap<Node, string>();
+  private firstLookup = true;
   private readonly cleanup = new Cleanup();
   private live: {
     stroke: InkStroke;
@@ -257,7 +320,7 @@ export class InkLayer {
 
   constructor(
     private readonly canvas: InkCanvas,
-    private readonly bindLegacy: BindLegacy,
+    private readonly bindLegacy: (updates: LegacyBatch) => void,
   ) {
     const layer = canvas.canvasEl;
     this.world = new Surface(layer, true);
@@ -271,12 +334,12 @@ export class InkLayer {
           for (const record of records) {
             for (const list of [record.removedNodes, record.addedNodes]) {
               list.forEach(node => {
-                const id = this.marked.get(node);
-                if (id !== undefined) changed.add(id);
+                const id = this.ownerIds.get(node);
+                if (id !== undefined && this.groups.has(id)) changed.add(id);
               });
             }
           }
-          for (const id of changed) this.syncCard(id);
+          if (changed.size) this.syncCards(changed);
         },
       );
       this.cleanup.add(() => observer.disconnect());
@@ -300,14 +363,23 @@ export class InkLayer {
         node.classList.contains('canvas-node-group')
       )
         continue;
-      const marked = this.marked.get(node);
-      if (
-        marked !== undefined &&
-        this.canvas.nodes.get(marked)?.nodeEl === node
-      )
-        return marked;
-      for (const [id, model] of this.canvas.nodes)
-        if (model.nodeEl === node) return id;
+      const cached = this.ownerIds.get(node);
+      if (cached !== undefined) {
+        if (this.canvas.nodes.get(cached)?.nodeEl === node) return cached;
+        this.ownerIds.delete(node);
+      }
+      // Stop early for a single card. On the next miss remember all mounted
+      // cards so dragging across them won't rescan progressively longer prefixes.
+      const first = this.firstLookup;
+      this.firstLookup = false;
+      for (const [id, model] of this.canvas.nodes) {
+        const el = model.nodeEl;
+        if (el?.parentElement !== layer) continue;
+        this.ownerIds.set(el, id);
+        if (first && el === node) return id;
+      }
+      const id = this.ownerIds.get(node);
+      if (id !== undefined) return id;
     }
     return undefined;
   }
@@ -324,9 +396,10 @@ export class InkLayer {
       if (existing?.svg.parentElement === parent && existing.node === node)
         return existing;
       existing?.destroy();
-      const surface = new CardSurface(node, parent, matches =>
-        this.bindLegacy(id, matches),
-      );
+      const surface = new CardSurface(node, parent, matches => {
+        if (this.batch) this.batch.set(id, matches);
+        else this.bindLegacy(new Map([[id, matches]]));
+      });
       this.cards.set(id, surface);
       return surface;
     }
@@ -355,12 +428,23 @@ export class InkLayer {
       if (!items) this.groups.set(stroke.nodeId, (items = []));
       items.push(stroke);
     }
-    this.marked = new WeakMap();
+    this.ownerIds = new WeakMap();
+    this.firstLookup = true;
     this.world.show(this.groups.get(undefined) ?? []);
     for (const id of this.cards.keys())
       if (!this.groups.has(id)) this.syncCard(id);
-    for (const id of this.groups.keys())
-      if (id !== undefined) this.syncCard(id);
+    this.syncCards(this.groups.keys());
+  }
+
+  private syncCards(ids: Iterable<Anchor>) {
+    const updates: LegacyBatch = new Map();
+    this.batch = updates;
+    try {
+      for (const id of ids) if (id !== undefined) this.syncCard(id);
+    } finally {
+      this.batch = undefined;
+    }
+    if (updates.size) this.bindLegacy(updates);
   }
 
   update(id: Anchor, strokes: InkStroke[]) {
@@ -373,12 +457,11 @@ export class InkLayer {
   private syncCard(id: string) {
     const strokes = this.groups.get(id);
     const node = this.canvas.nodes.get(id)?.nodeEl;
+    if (node) this.ownerIds.set(node, id);
     if (strokes && node) {
-      this.marked.set(node, id);
       this.surface(id)?.show(strokes);
       return;
     }
-    if (node) this.marked.delete(node);
     if (this.live?.stroke.nodeId !== id) {
       this.cards.get(id)?.destroy();
       this.cards.delete(id);
@@ -419,17 +502,54 @@ export class InkLayer {
     }
   }
 
+  // elementsFromPoint walks every SVG path even with pointer-events: none.
+  // For sparse boards check the few mounted card boxes first. A Range
+  // includes labels and other children extending beyond the card itself.
+  private mayCover(x: number, y: number) {
+    const layer = this.canvas.canvasEl;
+    const children = layer.children;
+    if (!children || children.length > 10 || !layer.ownerDocument.createRange)
+      return true;
+    const range = layer.ownerDocument.createRange();
+    for (let i = 0; i < children.length; i++) {
+      const el = children[i];
+      if (
+        !el.classList.contains('canvas-node') ||
+        el.classList.contains('canvas-node-group')
+      )
+        continue;
+      // Bound layout work on long notes. Use native hit testing for those.
+      if (el.getElementsByTagName('*').item(64)) return true;
+      range.selectNode(el);
+      const box = range.getBoundingClientRect();
+      if (
+        x >= box.left - 1 &&
+        x <= box.right + 1 &&
+        y >= box.top - 1 &&
+        y <= box.bottom + 1
+      )
+        return true;
+    }
+    return false;
+  }
+
   hit(x: number, y: number, tolerancePx = 7): InkStroke | undefined {
+    const world = this.groups.get(undefined);
+    if (world && world.length >= 32 && this.groups.size === 1) {
+      // No card ink. A world miss is final, but never erase through a card.
+      const p = this.world.point(x, y);
+      const hit = p && this.world.hit(world, p, tolerancePx / this.scale);
+      if (!hit || (this.mayCover(x, y) && this.anchor(x, y) !== undefined))
+        return;
+      return hit;
+    }
     const id = this.anchor(x, y);
     const strokes = this.groups.get(id);
     if (!strokes) return;
     const surface = this.surface(id);
     const point = surface?.point(x, y);
     if (!surface || !point) return;
-    for (let i = strokes.length - 1; i >= 0; i--)
-      if (surface.touches(strokes[i], point, tolerancePx / this.scale))
-        return strokes[i];
-    return undefined;
+    return surface.hit(strokes, point, tolerancePx / this.scale);
   }
 
   destroy() {

@@ -101,6 +101,49 @@ html.canvas-lod-sized .theme-dark .mod-inside-iframe :is(.cm-highlight, .cm-form
   color: var(--text-normal);
 }
 
+.canvas-menu > .canvas-lod-border-toggle[aria-pressed="true"] {
+  color: var(--text-accent);
+  background-color: var(--background-modifier-active-hover);
+}
+
+.canvas-menu > button.canvas-lod-zen-toggle {
+  width: auto;
+  flex-shrink: 0;
+  gap: 5px;
+  padding-inline: 8px;
+  font-size: var(--font-ui-small);
+  font-weight: var(--font-medium);
+  cursor: pointer;
+}
+
+/* Clear the card surface and its color tint, leaving embedded content alone. */
+.canvas > .canvas-node.canvas-lod-borderless:not(.canvas-node-group, .is-dummy) {
+  > .canvas-node-container,
+  > .canvas-node-container > :is(.canvas-node-content, .canvas-node-placeholder) {
+    background: transparent;
+  }
+
+  /* Keep the border's space so text, ink and connections stay put.
+     Themed cards also draw an inset border using a shadow. */
+  &:not(.is-selected, .is-focused, .is-editing, .is-dragging) > .canvas-node-container {
+    border-color: transparent;
+    box-shadow: none;
+  }
+}
+
+/* Live Preview uses a separate document with its own opaque body. */
+html.canvas-lod-sized.canvas-lod-borderless,
+html.canvas-lod-sized.canvas-lod-borderless > body {
+  background: transparent;
+}
+
+/* Canvas pans by transforming its content. A focus change can scroll an
+   overflow-hidden wrapper and take the grid and both toolbars with it.
+   Clip just the viewport so long cards keep their own scroll areas. */
+.view-content > .canvas-wrapper {
+  overflow: clip;
+}
+
 /* Let the canvas transform scale text and labels together. The host normally
    rescales these labels separately after zooming stops. */
 .canvas-lod-proportional > .canvas-node > .canvas-group-label,
@@ -297,4 +340,365 @@ html.canvas-lod-sized .mod-inside-iframe.is-live-preview .cm-content {
 .canvas-card-menu :is(.canvas-lod-ink-pen, .canvas-lod-ink-eraser)[aria-pressed="true"] {
   color: var(--text-on-accent);
   background-color: var(--interactive-accent);
+}
+
+/* A sticky is a native text card. Keep its size, hit area and ink coordinates. */
+.canvas-card-menu .canvas-lod-sticky-tool {
+  touch-action: none;
+  cursor: grab;
+}
+/* Distinguish the sticky note icon from the native Add card icon. */
+.canvas-card-menu .canvas-lod-sticky-tool svg {
+  transform: scaleY(-1);
+}
+.canvas-card-menu .canvas-lod-sticky-tool svg path:first-child {
+  fill: rgba(239, 200, 67, .42);
+}
+.canvas-card-menu .canvas-lod-sticky-tool:active {
+  cursor: grabbing;
+}
+.canvas-wrapper:is(.mod-readonly, .canvas-lod-inking) .canvas-lod-sticky-tool {
+  display: none;
+}
+
+.canvas-lod-sticky-preview,
+.canvas > .canvas-node.canvas-lod-sticky.mod-canvas-color-3 {
+  --canvas-lod-sheet: #ffe16c;
+}
+.canvas > .canvas-node.canvas-lod-sticky.mod-canvas-color-2 {
+  --canvas-lod-sheet: #ffaf27;
+}
+
+.canvas-lod-sticky-preview {
+  position: absolute;
+  left: 0;
+  top: 0;
+  pointer-events: none;
+  background: var(--canvas-lod-sheet);
+  opacity: .8;
+  z-index: var(--layer-popover);
+}
+
+.canvas > .canvas-node.canvas-lod-sticky:not(.canvas-lod-borderless, .is-dummy) {
+  > .canvas-node-container {
+    border-radius: 0;
+    background: var(--canvas-lod-sheet, color-mix(in srgb, var(--canvas-color) 40%, #fffdf4));
+
+    > :is(.canvas-node-content, .canvas-node-placeholder) {
+      background: transparent;
+    }
+  }
+
+  /* Keep the native focus ring and the original text and ink coordinates. */
+  &:not(.is-selected, .is-focused, .is-editing, .is-dragging) {
+    > .canvas-node-container {
+      border-color: transparent;
+      box-shadow: none;
+    }
+
+    &::before, &::after {
+      content: "";
+      position: absolute;
+      pointer-events: none;
+      z-index: -1;
+    }
+
+    &::before {
+      inset: 18px 0 -2px;
+      box-shadow: 0 -10px 8px rgb(0 0 0 / .16);
+      background: radial-gradient(ellipse 40% 1.5px at 50% calc(100% - 2px),
+        rgb(0 0 0 / .17), transparent) bottom / 100% 4px no-repeat;
+    }
+
+    /* Only the shadow curves. Blur a narrow strip under the lower corners. */
+    &::after {
+      inset: auto 1px -9px;
+      height: 24px;
+      background: radial-gradient(ellipse 70% 21px at 50% calc(100% + 11px),
+        transparent 99%, rgb(0 0 0 / var(--canvas-lod-lift, .21)) 100%);
+      filter: blur(3px);
+    }
+  }
+}
+
+.theme-dark .canvas-lod-sticky {
+  --canvas-lod-lift: .5;
+}
+
+html.canvas-lod-sized.canvas-lod-sticky,
+html.canvas-lod-sized.canvas-lod-sticky > body {
+  background: transparent;
+}
+
+.canvas > .canvas-node.canvas-lod-sticky:not(.canvas-lod-borderless) > .canvas-node-container,
+html.canvas-lod-sized.canvas-lod-sticky:not(.canvas-lod-borderless) > body {
+  --text-normal: #302d25;
+  --text-muted: #5c5548;
+  --text-faint: #796f5d;
+  --caret-color: #302d25;
+  --link-color: #394685;
+  --link-external-color: #394685;
+  --text-selection: #425bb844;
+  --bold-color: var(--text-normal);
+  --italic-color: var(--text-normal);
+  color: var(--text-normal);
+}
+
+/* Paint the existing inline boxes without padding, wrappers or text edits.
+   Each fragment of a wrapped highlight remains independently clickable. */
+.canvas.canvas-lod-recalling mark.canvas-lod-cloze {
+  pointer-events: auto;
+  cursor: pointer;
+  user-select: none;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+  border-radius: 4px;
+}
+
+.canvas-lod-recalling mark.canvas-lod-cloze[data-cif-hidden="true"] {
+  --cif-mask: color-mix(in srgb, var(--interactive-accent) 28%, var(--background-secondary));
+  --cif-dot: color-mix(in srgb, var(--interactive-accent) 60%, black);
+  /* Override the host's important highlight color only for covered text. */
+  background:
+    radial-gradient(circle at calc(50% - 4px) 50%, var(--cif-dot) 1px, transparent 1.35px),
+    radial-gradient(circle at 50% 50%, var(--cif-dot) 1px, transparent 1.35px),
+    radial-gradient(circle at calc(50% + 4px) 50%, var(--cif-dot) 1px, transparent 1.35px),
+    var(--cif-mask) !important;
+  box-shadow: inset 0 -1px color-mix(in srgb, var(--interactive-accent) 65%, transparent);
+
+  &, & * {
+    color: transparent !important;
+    -webkit-text-fill-color: transparent !important;
+    text-shadow: none !important;
+    text-decoration-color: transparent !important;
+  }
+  & * {
+    background: transparent !important;
+    pointer-events: none;
+  }
+}
+.theme-dark .canvas-lod-recalling mark.canvas-lod-cloze[data-cif-hidden="true"] {
+  --cif-dot: color-mix(in srgb, var(--interactive-accent) 42%, white);
+}
+.canvas-lod-recalling .canvas-lod-sticky:not(.canvas-lod-borderless) mark.canvas-lod-cloze[data-cif-hidden="true"] {
+  --cif-mask: rgb(67 47 27 / .16);
+  --cif-dot: #55452c;
+  box-shadow: inset 0 -1px rgb(67 47 27 / .35);
+}
+.canvas-lod-recalling mark.canvas-lod-cloze:is(:focus-visible,[data-cif-current],:hover) {
+  outline: 2px solid var(--interactive-accent);
+  outline-offset: 1px;
+}
+
+.canvas-wrapper.canvas-lod-inking .canvas-lod-recall-tool {
+  display: none;
+}
+
+.canvas-card-menu .canvas-lod-recall-tool svg,
+.canvas-card-menu .canvas-lod-recall-tool svg path {
+  fill: none;
+}
+.canvas-card-menu .canvas-lod-recall-tool[aria-pressed="true"] {
+  color: var(--text-on-accent);
+  background-color: var(--interactive-accent);
+}
+
+.canvas-wrapper > .canvas-lod-recall-bar {
+  position: absolute;
+  top: 12px;
+  inset-inline-start: 50%;
+  transform: translateX(-50%);
+  z-index: var(--layer-popover);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  width: max-content;
+  max-width: calc(100% - 28px);
+  padding: 5px;
+  border-radius: 11px;
+  border: 1px solid var(--background-modifier-border);
+  color: var(--text-normal);
+  background: var(--background-primary);
+  box-shadow: var(--shadow-s);
+  font-size: var(--font-ui-small);
+  user-select: none;
+  pointer-events: auto;
+  --icon-size: 16px;
+
+  .canvas-lod-recall-title {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-weight: var(--font-medium);
+    padding: 0 9px 0 5px;
+    border-inline-end: 1px solid var(--background-modifier-border);
+  }
+  button {
+    font-size: inherit;
+    height: 30px;
+    padding-inline: 10px;
+    box-shadow: none;
+    border-radius: 6px;
+    color: inherit;
+    background: transparent;
+    cursor: pointer;
+    &[hidden] { display: none; }
+    &:hover { background: var(--background-modifier-hover); }
+    &[data-cif-action="again"] {
+      background: var(--background-secondary);
+      &:hover { background: var(--background-modifier-hover); }
+    }
+    &[data-cif-action="good"] {
+      color: var(--text-on-accent);
+      background: var(--interactive-accent);
+      &:hover { background: var(--interactive-accent-hover); }
+    }
+    &[data-cif-action="close"] { padding-inline: 7px; color: var(--text-muted); }
+  }
+}
+/* Leave the native menu measurable while Canvas follows the selection.
+   Scope this to the focused board, including controls recreated during Zen. */
+.canvas-wrapper:has(> .canvas-lod-zen) > :is(.canvas-menu-container, .canvas-controls, .canvas-card-menu) {
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.canvas.canvas-lod-zen {
+  /* Keep the thin selection border without the outer glow. */
+  > .canvas-node:is(.is-selected, .is-focused):not(.is-editing, .is-dragging) > .canvas-node-container {
+    box-shadow: none;
+  }
+  /* Keep dimmed cards reachable so a click can move the focus. */
+  > .canvas-node:not([data-canvas-lod-zen-near], .is-selected, .is-focused, .is-editing),
+  > .canvas-edges > g:not([data-canvas-lod-zen-near], .is-focused),
+  > .canvas-path-label-wrapper:not([data-canvas-lod-zen-near]) {
+    opacity: .16;
+  }
+}
+
+/* These controls live outside the zoom transform and the editing iframe. */
+.canvas-wrapper > :is(.canvas-lod-selection-tools, .canvas-lod-margin-panel) {
+  position: absolute;
+  z-index: var(--layer-popover);
+  color: var(--text-normal);
+  background: var(--background-primary);
+  border: 1px solid var(--background-modifier-border-hover);
+  box-shadow: 0 2px 5px rgb(0 0 0 / .08), 0 5px 18px rgb(0 0 0 / .12);
+  border-radius: 10px;
+  pointer-events: auto;
+  cursor: default;
+}
+
+.canvas-lod-selection-tools, .canvas-lod-margin-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  width: max-content;
+
+  > button.clickable-icon {
+    --icon-size: 18px;
+    --icon-stroke: 1.8;
+    --icon-opacity: 1;
+    width: 32px;
+    height: 30px;
+    border-radius: 6px;
+    color: var(--text-normal);
+    background: transparent;
+    box-shadow: none;
+
+    &:hover, &:focus-visible {
+      background: var(--background-modifier-hover);
+    }
+  }
+}
+
+.canvas-lod-selection-tools > [data-cif-selection="highlight"] {
+  position: relative;
+
+  &::after {
+    content: "";
+    position: absolute;
+    background: #f2c44e;
+    border-radius: 2px;
+    bottom: 3px;
+    width: 15px;
+    height: 2px;
+  }
+}
+
+.canvas-lod-selection-tools > [data-cif-selection="excerpt"] svg {
+  width: 17px;
+  height: 16px;
+  padding: 2px;
+  border: 1.4px solid currentColor;
+  border-radius: 3px;
+  box-sizing: border-box;
+  fill: currentColor;
+}
+
+.canvas > .canvas-node > button.canvas-lod-margin-marker {
+  position: absolute;
+  right: 5px;
+  top: 5px;
+  z-index: 2;
+  width: 24px;
+  height: 24px;
+  background: var(--background-primary);
+  border: 1px solid var(--background-modifier-border-hover);
+  border-radius: 50%;
+  color: var(--text-accent);
+  box-shadow: var(--shadow-s);
+  pointer-events: auto;
+  --icon-size: 15px;
+}
+
+.canvas-wrapper.canvas-lod-inking .canvas-lod-margin-marker,
+.canvas-lod-recalling .canvas-lod-margin-marker,
+.canvas-node.is-editing .canvas-lod-margin-marker {
+  visibility: hidden;
+}
+
+.canvas-lod-margin-panel {
+  width: min(256px, calc(100% - 16px));
+  padding: 12px;
+  max-height: calc(100% - 16px);
+  overflow-y: auto;
+
+  .canvas-lod-margin-quote {
+    border-inline-start: 2px solid var(--interactive-accent);
+    padding-inline-start: 9px;
+    font-size: var(--font-ui-small);
+    color: var(--text-muted);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    max-height: 5em;
+    overflow: auto;
+    margin-bottom: 10px;
+  }
+
+  textarea {
+    border: 0;
+    box-shadow: none;
+    width: 100%;
+    resize: vertical;
+    background: var(--background-secondary);
+    font-size: var(--font-ui-medium);
+    user-select: text;
+  }
+
+  .canvas-lod-margin-actions {
+    width: 100%;
+    padding: 6px 0 0;
+    justify-content: flex-end;
+
+    [data-cif-margin="save"] {
+      color: var(--text-on-accent);
+      background: var(--interactive-accent);
+    }
+
+    [data-cif-margin="delete"] { margin-inline-end: auto; }
+  }
 }

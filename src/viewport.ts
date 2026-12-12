@@ -1,7 +1,14 @@
-/** Canvas scale from the layer's transform, or null if not found. */
+/** Canvas reports scalar or two-axis decimal transforms. Read the X scale. */
 export function parseScale(transform: string): number | null {
-  const m = /scale\(\s*([\d.eE+-]+)/.exec(transform);
-  if (!m) return null;
-  const s = Number(m[1]);
-  return Number.isFinite(s) && s > 0 ? s : null;
+  const args = /(?:^|[\s)])scale\(([^()]*)\)/i.exec(transform)?.[1].split(',');
+  if (!args || args.length > 2) return null;
+  const scales = args.map(value => value.trim());
+  return scales.every(
+    value =>
+      /^[+-]?(?:\d*\.)?\d+(?:e[+-]?\d+)?$/i.test(value) &&
+      Number.isFinite(Number(value)) &&
+      Number(value) > 0,
+  )
+    ? Number(scales[0])
+    : null;
 }

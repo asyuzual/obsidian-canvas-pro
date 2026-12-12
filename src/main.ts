@@ -5,9 +5,12 @@ import {registerCardActions} from './card-menu';
 import {canvasOf, CanvasSession, getHost} from './canvas-session';
 import {supportsCardCopy, supportsCardDuplicate} from './card-actions';
 import {attempt} from './lifecycle';
+import {canAddSticky} from './sticky-note';
+import {newSticky} from './sticky-tool';
 import {formatProbe} from './probe';
 import type {ProbeFacts} from './probe';
 import {canZoom, zoomToReadableText} from './readable-zoom';
+import {RecallMemory} from './recall-memory';
 
 declare const BILINGUAL_RELEASE: boolean;
 
@@ -76,6 +79,7 @@ function collectProbe(view: View, session?: CanvasSession): ProbeFacts {
 }
 
 export default class CanvasLodPlugin extends Plugin {
+  private readonly memory = new RecallMemory(this);
   private readonly sessions = new Map<View, CanvasSession>();
   private stopped = false;
 
@@ -110,7 +114,73 @@ export default class CanvasLodPlugin extends Plugin {
     this.stopped = false;
     if (BILINGUAL_RELEASE)
       setReleaseLanguage(attempt('language', () => getLanguage()) ?? 'en');
-    attempt('card actions', () => registerCardActions(this));
+    void this.memory.load();
+    attempt('card actions', () =>
+      registerCardActions(this, (menu, board, unchanged) => {
+        const view = this.currentView();
+        if (!view || canvasOf(view) !== board) return;
+        const session = this.sessions.get(view);
+        if (!session) return;
+        const {zen, recall} = session;
+        const action = (title: string, icon: string, toggle: () => void) => {
+          menu.addItem(item =>
+            item
+              .setTitle(title)
+              .setIcon(icon)
+              .onClick(() => {
+                if (unchanged() && this.sessions.get(view) === session)
+                  toggle();
+              }),
+          );
+        };
+        if (zen)
+          action(
+            zen.active ? label('退出 Zen', 'Exit Zen') : 'Zen',
+            'focus',
+            zen.toggle,
+          );
+        if (recall)
+          action(
+            recall.active
+              ? label('结束复习', 'End review')
+              : label('复习高亮', 'Review highlights'),
+            'book-open-check',
+            () => recall.toggle(),
+          );
+      }),
+    );
+    this.registerCanvasCommand(
+      'zen',
+      label('切换 Zen 聚焦模式', 'Toggle Zen focus'),
+      view => {
+        const zen = this.sessions.get(view)?.zen;
+        const board = canvasOf(view) as {selection?: {size: number}};
+        return zen && (zen.active || board?.selection?.size)
+          ? zen.toggle
+          : undefined;
+      },
+    );
+    this.registerCanvasCommand(
+      'active-recall',
+      label('原地复习高亮', 'Active Recall: review highlights'),
+      view => {
+        const recall = this.sessions.get(view)?.recall;
+        return recall ? () => recall.toggle() : undefined;
+      },
+    );
+    this.registerCanvasCommand(
+      'review-due',
+      label('智能复习高亮', 'Active Recall: smart review'),
+      view => this.sessions.get(view)?.recall?.smart,
+    );
+    this.registerCanvasCommand(
+      'add-sticky-note',
+      label('添加便签', 'Add sticky note'),
+      view => {
+        const canvas = canvasOf(view);
+        return canAddSticky(canvas) ? () => newSticky(canvas) : undefined;
+      },
+    );
     this.registerCanvasCommand(
       'toggle-ink',
       label('自由批注：在文字或画布上圈画', 'Draw on text or canvas'),
@@ -185,7 +255,10 @@ export default class CanvasLodPlugin extends Plugin {
       this.app.workspace.getLeavesOfType('canvas').map(l => l.view),
     );
     for (const [view, session] of this.sessions) {
-      if (open.has(view)) continue;
+      if (open.has(view)) {
+        if (view !== this.currentView()) session.recall?.stop();
+        continue;
+      }
       this.sessions.delete(view);
       session.destroy();
     }
@@ -197,7 +270,10 @@ export default class CanvasLodPlugin extends Plugin {
         this.sessions.delete(view);
         session?.destroy();
         if (host.layer || host.canvas)
-          this.sessions.set(view, new CanvasSession(this.app, view, host));
+          this.sessions.set(
+            view,
+            new CanvasSession(this.app, view, host, this.memory),
+          );
       });
     }
   }

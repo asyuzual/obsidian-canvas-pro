@@ -1,92 +1,118 @@
-import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import fc from 'fast-check';
 import {isNativeCanvas, keepNativeContent} from './native-zoom';
+import {check} from './property';
 
-class Canvas {
-  threshold = -1.7;
-  frames = 0;
-  classes = new Set<string>();
-  canvasEl = {
-    classList: {
-      add: (name: string) => this.classes.add(name),
-      remove: (name: string) => this.classes.delete(name),
+const key = 'zoomBreakpoint';
+const style = 'canvas-lod-proportional';
+const threshold = fc.double({min: -20, max: 20, noNaN: true});
+const scale = fc.double({
+  min: Number.MIN_VALUE,
+  noNaN: true,
+  noDefaultInfinity: true,
+});
+
+function fixture(value = -1.7, fail = false) {
+  const frames: number[] = [];
+  const classes = new Set<string>();
+  const classList = {
+    add: classes.add.bind(classes),
+    remove: classes.delete.bind(classes),
+  };
+  const host = {
+    threshold: value,
+    get zoomBreakpoint() {
+      return this.threshold;
     },
-  } as unknown as HTMLElement;
-
-  get zoomBreakpoint() {
-    return this.threshold;
-  }
-
-  requestFrame() {
-    this.frames++;
-  }
+    canvasEl: {classList} as unknown as HTMLElement,
+    requestFrame() {
+      frames.push(this.zoomBreakpoint);
+      if (fail && frames.length === 1) throw Error('not ready');
+    },
+  };
+  const canvas = Object.create(host) as typeof host;
+  const descriptor = () => Object.getOwnPropertyDescriptor(canvas, key);
+  return {canvas, frames, classes, descriptor};
 }
 
-void test('keeps visible native content at every zoom and restores the live host setting', () => {
-  const canvas = new Canvas();
-  const other = new Canvas();
-  const restore = keepNativeContent(canvas);
-  assert.ok(restore);
-  assert.ok(canvas.classes.has('canvas-lod-proportional'));
-  for (const scale of [0.0625, 0.15, 0.16, 0.4, 0.78, 0.99]) {
-    assert.ok(Math.log2(scale) > canvas.zoomBreakpoint);
-  }
-  assert.equal(other.zoomBreakpoint, -1.7);
-  canvas.threshold = -2;
-  restore();
-  assert.equal(canvas.zoomBreakpoint, -2);
-  assert.equal(canvas.classes.size, 0);
-  assert.equal(canvas.frames, 2);
-});
-
-void test('restores a previous instance override, and respects a later override', () => {
-  const canvas = new Canvas();
-  const original = {value: -3, writable: true, configurable: true};
-  Object.defineProperty(canvas, 'zoomBreakpoint', original);
-  keepNativeContent(canvas)?.();
-  assert.deepEqual(Object.getOwnPropertyDescriptor(canvas, 'zoomBreakpoint'), {
-    ...original,
-    enumerable: false,
-  });
-  const restore = keepNativeContent(canvas);
-  Object.defineProperty(canvas, 'zoomBreakpoint', {value: -4});
-  restore?.();
-  assert.equal(canvas.zoomBreakpoint, -4);
-});
-
-void test('leaves unsupported canvases alone', () => {
-  assert.equal(isNativeCanvas({}), false);
-  const canvas = new Canvas();
-  assert.equal(isNativeCanvas(canvas), true);
-  Object.defineProperty(canvas, 'zoomBreakpoint', {
-    value: -2,
-    configurable: false,
-  });
-  assert.equal(keepNativeContent(canvas), null);
-  assert.equal(canvas.frames, 0);
-});
-
-void test('a failed first repaint rolls back zoom and its CSS class', () => {
-  const canvas = new Canvas();
-  canvas.requestFrame = () => {
-    if (++canvas.frames === 1) throw new Error('not ready');
-  };
-  assert.throws(() => keepNativeContent(canvas), /not ready/);
-  assert.equal(canvas.zoomBreakpoint, -1.7);
-  assert.equal(
-    Object.prototype.hasOwnProperty.call(canvas, 'zoomBreakpoint'),
-    false,
+void test('positive scales retain content and stale cleanup leaves a newer session intact', () => {
+  check(
+    fc.property(scale, threshold, fc.nat(8), (ratio, next, repeats) => {
+      const {canvas, classes, frames} = fixture();
+      const other = fixture();
+      const old = keepNativeContent(canvas)!;
+      assert.ok(classes.has(style));
+      assert.ok(Math.log2(ratio) > canvas.zoomBreakpoint);
+      assert.equal(other.canvas.zoomBreakpoint, -1.7);
+      canvas.threshold = next;
+      old();
+      assert.deepEqual(frames, [-Infinity, next]);
+      assert.equal(classes.size, 0);
+      const stop = keepNativeContent(canvas)!;
+      for (let i = 0; i <= repeats; i++) old();
+      assert.equal(canvas.zoomBreakpoint, -Infinity);
+      assert.ok(classes.has(style));
+      stop();
+      assert.deepEqual(frames, [-Infinity, next, -Infinity, next]);
+    }),
   );
-  assert.equal(canvas.classes.size, 0);
 });
 
-void test('repeated cleanup does not remove a newer session’s zoom', () => {
-  const canvas = new Canvas();
-  const stop = keepNativeContent(canvas)!;
-  stop();
-  const next = keepNativeContent(canvas)!;
-  stop();
-  assert.equal(canvas.zoomBreakpoint, -Infinity);
-  assert.ok(canvas.classes.has('canvas-lod-proportional'));
-  next();
+void test('restore the original instance descriptor unless a later patch owns it', () => {
+  const options = fc.record({
+    enumerable: fc.boolean(),
+    writable: fc.boolean(),
+    value: threshold,
+  });
+  check(
+    fc.property(options, fc.boolean(), threshold, (flags, getter, next) => {
+      const {canvas, descriptor} = fixture();
+      const original = {...flags, configurable: true};
+      Object.defineProperty(canvas, key, original);
+      keepNativeContent(canvas)!();
+      assert.deepEqual(descriptor(), original);
+      const restore = keepNativeContent(canvas)!;
+      const patch = getter ? {get: () => next} : {value: next};
+      Object.defineProperty(canvas, key, patch);
+      const latest = descriptor();
+      restore();
+      assert.deepEqual(descriptor(), latest);
+      assert.equal(canvas.zoomBreakpoint, next);
+    }),
+  );
+});
+
+void test('missing fields and immutable canvases are unsupported without side effects', () => {
+  const fields = ['zoomBreakpoint', 'canvasEl', 'requestFrame'];
+  const omissions = fc.subarray(fields, {minLength: 1});
+  check(
+    fc.property(omissions, fc.boolean(), threshold, (missing, own, value) => {
+      const {canvas, frames, classes} = fixture(value);
+      assert.ok(isNativeCanvas(canvas));
+      const partial = Object.create(canvas) as typeof canvas;
+      for (const name of missing)
+        Object.defineProperty(partial, name, {value: undefined});
+      assert.equal(isNativeCanvas(partial), false);
+      if (own) Object.defineProperty(canvas, key, {value});
+      else Object.preventExtensions(canvas);
+      assert.equal(keepNativeContent(canvas), null);
+      assert.equal(canvas.zoomBreakpoint, value);
+      assert.equal(frames.length + classes.size, 0);
+    }),
+  );
+});
+
+void test('failed first repaint rolls back class and descriptor before repainting', () => {
+  check(
+    fc.property(threshold, fc.boolean(), (value, own) => {
+      const {canvas, frames, classes, descriptor} = fixture(value, true);
+      if (own) Object.defineProperty(canvas, key, {value, configurable: true});
+      const original = descriptor();
+      assert.throws(() => keepNativeContent(canvas), /not ready/);
+      assert.deepEqual(descriptor(), original);
+      assert.deepEqual(frames, [-Infinity, value]);
+      assert.equal(classes.size, 0);
+    }),
+  );
 });

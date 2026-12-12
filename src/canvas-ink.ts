@@ -1,6 +1,7 @@
 import {attempt, Cleanup} from './lifecycle';
 import {label} from './language';
-import {Notice, setIcon, setTooltip} from 'obsidian';
+import {Notice} from 'obsidian';
+import {toolButton} from './tool-button';
 import {InkLayer} from './ink-layer';
 import type {InkCanvas as LayerCanvas} from './ink-layer';
 import {InkStore, supportsInkStore} from './ink-store';
@@ -47,10 +48,27 @@ export class CanvasInk {
     const host = canvas.wrapperEl;
     const win = host.ownerDocument.defaultView!;
     try {
-      this.store = new InkStore(canvas);
+      this.store = new InkStore(canvas, (id, resume) => {
+        // Observe only the affected editor and its board lock while a
+        // sibling's ink is waiting. No polling or canvas-wide observer.
+        const node =
+          id === undefined
+            ? undefined
+            : (canvas as LayerCanvas).nodes.get(id)?.nodeEl;
+        const observer = new win.MutationObserver(resume);
+        const options = {attributes: true, attributeFilter: ['class']};
+        try {
+          observer.observe(host, options);
+          if (node) observer.observe(node, options);
+        } catch (error) {
+          observer.disconnect();
+          throw error;
+        }
+        return () => observer.disconnect();
+      });
       this.cleanup.add(() => this.store.destroy());
-      this.layer = new InkLayer(canvas, (id, anchors) =>
-        this.store.bindLegacy(id, anchors),
+      this.layer = new InkLayer(canvas, updates =>
+        this.store.bindLegacyBatch(updates),
       );
       this.cleanup.add(() => this.layer.destroy());
       const renderAll = () => this.layer.show(this.store.strokes());
@@ -126,34 +144,18 @@ export class CanvasInk {
       this.canvas.cardMenuEl ??
       this.canvas.wrapperEl.querySelector<HTMLElement>('.canvas-card-menu');
     if (typeof menu?.createEl !== 'function') return;
-    const button = (
-      name: Tool,
-      icon: string,
-      label: string,
-      action: () => void,
-    ) => {
-      const el = menu.createEl('button', {
-        cls: 'canvas-card-menu-button clickable-icon canvas-lod-ink-' + name,
-        attr: {'aria-label': label},
-      });
-      toolbar.add(() => el.remove());
-      setIcon(el, icon);
-      setTooltip(el, label, {placement: 'top'});
-      el.addEventListener('pointerdown', e => {
-        e.preventDefault();
-        e.stopPropagation();
-      });
-      el.addEventListener('click', action);
-      return el;
-    };
-    const pen = button(
-      'pen',
+    const pen = toolButton(
+      menu,
+      toolbar,
+      'ink-pen',
       'pen-line',
       label('自由批注：在文字或画布上圈画', 'Draw on text or canvas'),
       () => this.toggle(),
     );
-    const eraser = button(
-      'eraser',
+    const eraser = toolButton(
+      menu,
+      toolbar,
+      'ink-eraser',
       'eraser',
       label('按笔擦除', 'Erase a stroke'),
       () => this.setTool(this.tool === 'eraser' ? 'pen' : 'eraser'),
@@ -238,10 +240,10 @@ export class CanvasInk {
         const p = this.layer.point(this.live.nodeId, s.clientX, s.clientY);
         if (!p) continue;
         // Quantize in board units and skip subpixel sensor noise.
-        const x = Math.round(p[0] * 100) / 100,
-          y = Math.round(p[1] * 100) / 100;
-        const points = this.live.points,
-          prev = points[points.length - 1];
+        const x = Math.round(p[0] * 100) / 100;
+        const y = Math.round(p[1] * 100) / 100;
+        const points = this.live.points;
+        const prev = points[points.length - 1];
         if (
           !prev ||
           Math.hypot(x - prev[0], y - prev[1]) * this.layer.scale >= 0.65

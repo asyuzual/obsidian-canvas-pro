@@ -1,13 +1,28 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import fc from 'fast-check';
+import {check} from './property';
 import {parseScale} from './viewport';
 
-// Transforms copied from probe reports on Obsidian 1.15.1.
-const layer =
-  'translate(245px, 291.5px) scale(0.252895) translate(-1902.71px, 170.846px)';
-
-void test('reads the scale from the layer transform', () => {
-  assert.equal(parseScale(layer), 0.252895);
-  assert.equal(parseScale('translate(1px, 2px)'), null);
-  assert.equal(parseScale('scale(0)'), null);
-});
+void test('only complete positive finite scale tokens parse', () =>
+  check(
+    fc.property(
+      fc.double({min: 1e-8, max: 1e4, noNaN: true}),
+      fc.integer(),
+      (s, x) => {
+        const transform = `translate(${x}px, 291.5px) scale(${s}) translate(-19px, 0)`;
+        assert.equal(parseScale(transform), s);
+        assert.equal(parseScale(`scale( ${s}, ${s} )`), s);
+        for (const bad of [
+          'translate(1px)',
+          'scale(0)',
+          'scale(1e999)',
+          `notscale(${s})`,
+          `scale(${s}`,
+          `scale(${s}bad)`,
+          `scale(-${s})`,
+        ])
+          assert.equal(parseScale(bad), null);
+      },
+    ),
+  ));

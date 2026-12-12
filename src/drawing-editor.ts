@@ -1,13 +1,12 @@
 import {label} from './language';
+import {drawingCloser} from './drawing-save';
+import type {DrawingView} from './drawing-save';
 import {attempt, Cleanup} from './lifecycle';
 import {WorkspaceSplit} from 'obsidian';
 import type {App, TFile, View, Workspace, WorkspaceLeaf} from 'obsidian';
 
-interface EditingView extends View {
+interface EditingView extends View, DrawingView {
   isLoaded?: boolean;
-  excalidrawAPI?: {setActiveTool(tool: {type: 'freedraw'}): void};
-  saveWithOutcome?(): Promise<{status: string}>;
-  save?(): Promise<void>;
   consumeOwnWriteReloadSuppression?(): boolean;
   requestExternalSynchronization?(file: TFile): void;
 }
@@ -22,7 +21,7 @@ const EmbeddedSplit = WorkspaceSplit as unknown as new (
 const editing = new WeakSet<TFile>();
 
 export interface DrawingEditor {
-  close(dispose?: boolean): Promise<void>;
+  close(dispose?: boolean): Promise<string | undefined>;
 }
 
 // Check the bridge before asking Excalidraw to create a file. Existing
@@ -54,7 +53,7 @@ export async function mountDrawingEditor(
   const {workspace, vault} = app;
   const resources = new Cleanup();
   // A canvas can close while the leaf is still waiting for Excalidraw.
-  // Once mounted, only close() may detach the leaf, after attempting save.
+  // Once mounted, only close() may detach the leaf, after saving or preserving a recovery copy.
   let mounted = false;
   panel.add(() => {
     if (!mounted) resources.dispose();
@@ -133,38 +132,7 @@ export async function mountDrawingEditor(
       resources.add(() => vault.offref(ref));
     }
     mounted = true;
-    let closing: Promise<void> | undefined;
-    let disposing = false;
-    return {
-      close(dispose = false) {
-        disposing ||= dispose;
-        return (closing ??= (async () => {
-          if (vault.getAbstractFileByPath(file.path) === file) {
-            if (typeof view.saveWithOutcome === 'function') {
-              const {status} = await view.saveWithOutcome();
-              if (
-                status !== 'persisted' &&
-                status !== 'unchanged' &&
-                status !== 'window-migration-persisted'
-              )
-                throw new Error(
-                  label(
-                    'Excalidraw 还没有保存这张图，请再试一次。',
-                    'Excalidraw has not saved this drawing yet. Try again.',
-                  ),
-                );
-            } else {
-              await view.save!();
-            }
-          }
-          resources.dispose();
-        })().catch(error => {
-          if (disposing) resources.dispose();
-          else closing = undefined;
-          throw error;
-        }));
-      },
-    };
+    return {close: drawingCloser(view, vault, file, () => resources.dispose())};
   } catch (error) {
     resources.dispose();
     throw error;

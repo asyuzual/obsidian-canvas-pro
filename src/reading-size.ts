@@ -1,3 +1,4 @@
+import {BORDERLESS, STICKY} from './card-borders';
 import {cardPreview} from './native-zoom';
 import {attempt, Cleanup} from './lifecycle';
 
@@ -30,7 +31,7 @@ function syncEditorTypography(preview: HTMLElement, root: HTMLElement) {
 }
 
 function clearEditor(root: HTMLElement) {
-  root.classList.remove(SIZED);
+  root.classList.remove(SIZED, BORDERLESS, STICKY);
   root.style.removeProperty(FONT);
   root.style.removeProperty(PARAGRAPH_GAP);
   root.style.removeProperty(HEADING_GAP);
@@ -125,7 +126,13 @@ export class CardTypography {
   private readonly editors = new Map<HTMLElement, EditorState>();
   private readonly cleanup = new Cleanup();
 
-  constructor(private readonly layer: HTMLElement) {
+  constructor(
+    private readonly layer: HTMLElement,
+    private readonly attachTools?: (
+      node: HTMLElement,
+      frame: HTMLIFrameElement,
+    ) => (() => void) | undefined,
+  ) {
     const observer = new layer.ownerDocument.defaultView!.MutationObserver(
       records => {
         const changed = new Set<HTMLElement>();
@@ -216,7 +223,15 @@ export class CardTypography {
     );
     const previous = this.editors.get(node);
     const preview = root ? cardPreview(node) : null;
-    if (previous && previous.root === root && previous.preview === preview)
+    const borderless = node.classList.contains(BORDERLESS);
+    const sticky = node.classList.contains(STICKY);
+    if (
+      previous &&
+      previous.root === root &&
+      previous.preview === preview &&
+      root.classList.contains(BORDERLESS) === borderless &&
+      root.classList.contains(STICKY) === sticky
+    )
       return;
     if (previous) {
       previous.cleanup.dispose();
@@ -225,8 +240,16 @@ export class CardTypography {
     if (!root) return;
     const cleanup = new Cleanup();
     root.classList.add(SIZED);
+    root.classList.toggle(BORDERLESS, borderless);
+    root.classList.toggle(STICKY, sticky);
     cleanup.add(() => clearEditor(root));
     this.editors.set(node, {root, preview, cleanup});
+    if (frame && this.attachTools) {
+      const dispose = attempt('selection tools', () =>
+        this.attachTools?.(node, frame),
+      );
+      if (dispose) cleanup.add(dispose);
+    }
     const lists = attempt('list alignment', () => alignListContinuations(root));
     if (lists) cleanup.add(lists);
     if (preview) {

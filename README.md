@@ -18,6 +18,40 @@ Circles follow text the same way. You can also sketch in a card margin or on the
 | --- | --- |
 | ![A red pen circle around the edited phrase in the first paragraph](docs/screenshots/circle-edit.png) | ![The circle splits around the same phrase where it wraps onto a second line](docs/screenshots/circle-wrap.png) |
 
+## Add a sticky note
+
+Click the folded-corner button beside the pen on the bottom Canvas toolbar to add a yellow sticky note in the center of your view. You can also drag it to a spot on the board, or run **Add sticky note** from the command palette. Press Esc during a drag to cancel.
+
+Start typing straight away. Use the card palette to change the paper color. Sticky notes are standard Canvas text cards stored in the canvas file, so you can move, resize, connect and edit them even with the plugin disabled. Hiding the border and background also hides the paper and its shadow. Restore them to see the same paper color again.
+
+## Work with a selection
+
+Double-click a text card, sticky note or Markdown file card to edit it, then select some text. Three icons appear by the selection, including in Zen.
+
+- The highlighter adds or removes `==` around the selection. A file card edits its linked Markdown file.
+- The quotation marks copy the selection into a new card with a two-way connection to the original. The quote is a snapshot.
+- The speech bubble opens a margin note. Click the checkmark or click away to save. Esc cancels. Reopen saved notes from the small bubble inside the card. The quote and comment are stored on that card in the canvas file.
+
+## Review highlights in place
+
+Wrap a word or phrase in double equals signs, such as `==deadlock==`, then finish editing. You can use text cards, sticky notes and Markdown file cards. Pen strokes and PDF annotations stay visible.
+
+- Select one or more cards, or a group. With no selection, review starts on the cards in view and follows you as you pan.
+- Click the **book with a checkmark** on the bottom toolbar for **Smart review**. To practice all highlights regardless of progress, right-click your selection and choose **Review highlights**, or run **Active Recall: review highlights**.
+- Click a blank to reveal it and click again to cover it. After revealing a single answer, you can choose **Forgot** or **Remembered**. Only this feedback saves progress. You can also reveal everything, skip a prompt or press Esc to finish.
+
+Smart review uses FSRS locally to choose which highlights to cover. The plugin stores hashed prompt IDs and scheduling data in its own `data.json`. It does not save a copy of the text or send it to a model. A highlight in the same Markdown note shares progress across canvases. Renaming its source file or changing the surrounding paragraph can make it a new prompt.
+
+## Focus with Zen
+
+Select a card, several cards or a group, then click **Zen** at the right end of the floating toolbar. The floating toolbar, side controls and bottom toolbar disappear. The selection, the contents of selected groups and directly connected cards stay clear. Click a dimmed card to move focus without bringing the controls back.
+
+Click empty space to finish editing or clear the selection. Zen keeps the last cards in focus, even as you pan or zoom. Click another card to change focus.
+
+Press **Esc** or **Enter** on the canvas to leave Zen. While editing, Enter inserts a newline and Esc finishes the edit. If a review is open, Esc closes the review first. Outside Zen, Enter keeps its usual behavior.
+
+You can also right-click a selection and choose **Zen**, or assign a hotkey to **Toggle Zen focus**.
+
 ## Read across cards
 
 Zoom out and each card keeps its layout, including headings, lists, links, and images. Short notes and long notes use the same body size at the same zoom. Double-click into a card to edit at that size.
@@ -31,6 +65,14 @@ Canvas in Flow checks each feature separately on every open canvas. If proportio
 **Working with large canvases**
 
 When you move or resize a card, Canvas in Flow no longer scans the whole board for ink on each save. If you duplicate three cards, the plugin checks just those three copies for annotations.
+
+**Make card backgrounds transparent**
+
+Select one or more cards and click the **dashed square** next to the color palette on the floating toolbar. The button lights up when the cards have transparent backgrounds. Click it again to restore the original colors and borders. Click an empty spot to clear the selection outline.
+
+The right-click menu also offers **Hide border and background** and **Restore border and background**.
+
+Canvas in Flow saves this choice on each card in the canvas file. Group outlines and connections stay visible. You can assign a hotkey to **Toggle borders and backgrounds on selected cards**.
 
 **Copy and duplicate cards**
 
@@ -68,6 +110,12 @@ Requires Obsidian **1.8.7 or later on desktop**, plus Node.js and npm to build t
 `npm run build` produces the bilingual release. For the original command labels, run `npm run build:personal` and use the three plugin files in `dist/personal/`.
 
 Run `npm run dev` to rebuild on save, `npm test` to run the tests, and `npm run lint` to check formatting and style.
+
+### Reproduce checks
+
+- Run the generated tests with `FC_RUNS=5000 FC_SEED=12122026 npm test`. Replay a failing property with its reported seed and path, for example by setting `FC_SEED` and `FC_PATH` when running `node --test --test-name-pattern="…" test-dist/<file>.test.mjs` after a test build.
+- Compare two source trees with `node tools/bench.mjs ../baseline` and `node tools/legacy-bench.mjs ../baseline`. The baseline directory must contain the previous `src/`. The scripts check results before comparing timings and use simulated host objects.
+- To check the mathematical models, install `z3-solver==5.5.0.0` in a Python environment and run `python3 tools/prove.py`. The models cover specific invariants under explicit assumptions. Host behavior still requires testing in Obsidian.
 
 If something stops working, run **Probe the open canvas** from the command palette. It copies the zoom level and visible card count, along with a list of features that are available, unsupported, or failed to start.
 
