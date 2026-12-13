@@ -114,9 +114,19 @@ Select the card and click the shapes button again to keep drawing.
 
 The release follows your Obsidian language. Chinese interfaces use Chinese labels, and other languages use English.
 
-## Install from source
+## Install
 
-Requires Obsidian **1.8.7 or later on desktop**, plus Node.js and npm to build the plugin.
+Requires Obsidian **1.8.7 or later on desktop**.
+
+Open [Canvas in Flow in Obsidian](obsidian://show-plugin?id=canvas-lod), or search for **Canvas in Flow** under Settings → Community plugins → Browse. Install and enable the plugin.
+
+### Install manually
+
+Download `main.js`, `manifest.json`, and `styles.css` from [Releases](../../releases). Place them in `.obsidian/plugins/canvas-lod/` inside your vault, restart Obsidian, and enable the plugin under Community plugins.
+
+### Build from source
+
+Requires Node.js and npm.
 
 1. From the project directory, run `npm ci`, then `npm run build`.
 2. In your vault, create the folder `.obsidian/plugins/canvas-lod/` and from the generated `dist/` folder copy `main.js`, `manifest.json`, and `styles.css` into it.
