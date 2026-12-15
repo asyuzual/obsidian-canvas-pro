@@ -1,10 +1,14 @@
-# Canvas Pro
+<p align="center"><strong>Canvas Pro</strong></p>
 
-Open a canvas you already use. Circle a phrase, edit the sentence, and watch the ink move with your words. Pin key cards from [nested canvases](#nested-canvas) to your overview. When it’s time to study, [quiz yourself on highlights](#review-highlights-in-place) right where you wrote them.
+<h1 align="center">You’re already a pro.</h1>
 
-| After inserting a character inside a circle | After narrowing the card |
+<p align="center">Draw, organize, and study on the canvas you already know.</p>
+
+| Edit the words inside a circle. | Narrow the card. The ink follows. |
 | --- | --- |
 | ![A red pen circle around the edited phrase in the first paragraph](docs/screenshots/circle-edit.png) | ![The circle splits around the same phrase where it wraps onto a second line](docs/screenshots/circle-wrap.png) |
+
+Pin key cards from [nested canvases](#nested-canvas) to your overview. When it’s time to study, [quiz yourself on highlights](#review-highlights-in-place) right where you wrote them.
 
 **Previously Canvas in Flow.** Update the existing plugin to keep your boards, shortcuts, and review history. The plugin ID stays `canvas-lod`.
 
