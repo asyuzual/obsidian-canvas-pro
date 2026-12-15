@@ -615,6 +615,12 @@ html.canvas-lod-sized.canvas-lod-sticky:not(.canvas-lod-borderless) > body {
   cursor: default;
 }
 
+/* Only a pane too small to separate the two toolbars needs this. */
+.canvas-wrapper:has(> .canvas-lod-selection-tools.is-crowded) > .canvas-menu-container {
+  opacity: 0;
+  pointer-events: none;
+}
+
 .canvas-lod-selection-tools, .canvas-lod-margin-actions {
   display: flex;
   align-items: center;

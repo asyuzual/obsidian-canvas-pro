@@ -12,6 +12,12 @@ Pin key cards from [nested canvases](#nested-canvas) to your overview. When it�
 
 **Previously Canvas in Flow.** Update the existing plugin to keep your boards, shortcuts, and review history. The plugin ID stays `canvas-lod`.
 
+## What's new in 0.1.1
+
+The [text selection toolbar](#work-with-a-selection) now moves out of the card toolbar’s way. Select a title that wraps onto two lines and the highlight, quote, and margin note buttons appear below the selection if there’s no room above.
+
+[0.1.1 release notes and downloads](https://github.com/menomemo/obsidian-canvas-in-flow/releases/tag/0.1.1)
+
 ## What's new in 0.1.0
 
 **[Nested Canvas](#nested-canvas)** lets you split a large board into smaller canvases and choose what stays visible on the parent.

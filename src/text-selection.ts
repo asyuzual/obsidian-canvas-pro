@@ -6,6 +6,7 @@ import {label} from './language';
 import {attempt} from './lifecycle';
 import {installMarginPanel} from './margin-panel';
 import {highlightChange} from './highlight';
+import {selectionPosition, visibleSelection} from './selection-position';
 
 export interface Source {
   id: string;
@@ -23,7 +24,23 @@ export interface TextBoard {
   deselectAll(): void;
 }
 
-/** Position in screen pixels, outside Canvas's scaled layer and clipped editor. */
+// The native menu container is a zero-size positioning anchor. Measure
+// its visible row, and never query inside the canvas's card tree.
+function controls(host: HTMLElement) {
+  const result: HTMLElement[] = [];
+  for (const child of Array.from(host.children)) {
+    if (child.classList.contains('canvas-menu-container')) {
+      const menu = child.querySelector<HTMLElement>(':scope > .canvas-menu');
+      if (menu) result.push(menu);
+    } else if (
+      child.matches('.canvas-lod-crumbs, .canvas-card-menu, .canvas-controls')
+    ) {
+      result.push(child as HTMLElement);
+    }
+  }
+  return result;
+}
+
 function position(
   host: HTMLElement,
   bar: HTMLElement,
@@ -32,38 +49,35 @@ function position(
 ) {
   const bounds = host.getBoundingClientRect();
   const box = frame.getBoundingClientRect();
-  const scaleX = box.width / frame.offsetWidth;
-  const scaleY = box.height / frame.offsetHeight;
-  if (!scaleX || !scaleY) return false;
-  const rows = Array.from(range.getClientRects());
-  const visible = rows.find(
-    r =>
-      r.width &&
-      r.height &&
-      r.top >= 0 &&
-      r.top * scaleY + box.top >= bounds.top &&
-      r.top * scaleY + box.top < Math.min(bounds.bottom, box.bottom),
+  if (!frame.offsetWidth || !frame.offsetHeight) return false;
+  const text = visibleSelection(
+    range.getClientRects(),
+    box,
+    bounds,
+    box.width / frame.offsetWidth,
+    box.height / frame.offsetHeight,
   );
-  if (!visible) return false;
-  const left =
-    box.left + (visible.left + visible.width / 2) * scaleX - bounds.left;
-  const top = box.top + visible.top * scaleY - bounds.top;
-  if (left < 0 || left > bounds.width) return false;
+  if (!text) return false;
   if (!bar.isConnected) host.appendChild(bar);
-  const x = Math.min(
-    bounds.width - bar.offsetWidth - 6,
-    Math.max(6, left - bar.offsetWidth / 2),
-  );
-  const above = top - bar.offsetHeight - 8;
-  const below =
-    box.top +
-    (rows[rows.length - 1]?.bottom ?? visible.bottom) * scaleY -
-    bounds.top +
-    8;
-  const y =
-    above >= 5 ? above : Math.min(below, bounds.height - bar.offsetHeight - 5);
-  bar.style.left = Math.round(x) + 'px';
-  bar.style.top = Math.round(y) + 'px';
+  const win = host.ownerDocument.defaultView!;
+  const obstacles = [];
+  for (const el of controls(host)) {
+    const rect = el.getBoundingClientRect();
+    if (
+      rect.width &&
+      rect.height &&
+      win.getComputedStyle(el).visibility === 'visible'
+    )
+      obstacles.push(rect);
+  }
+  const size = bar.getBoundingClientRect();
+  const free = selectionPosition(bounds, size, text, obstacles);
+  // In a pane too small for both toolbars, yield only while text actions
+  // are open. Opacity leaves menu geometry available on the next refresh.
+  bar.classList.toggle('is-crowded', !free);
+  const pos = free ?? selectionPosition(bounds, size, text, [])!;
+  bar.style.left = Math.round(pos.left) + 'px';
+  bar.style.top = Math.round(pos.top) + 'px';
   return true;
 }
 
@@ -191,8 +205,12 @@ export function installTextTools(canvas: unknown) {
     let dragging = false;
     function refresh() {
       scheduled = 0;
-      if (bar.contains(host.ownerDocument.activeElement)) return;
       const sel = doc!.getSelection();
+      if (bar.contains(host.ownerDocument.activeElement)) {
+        if (current?.source.nodeEl === node && sel?.rangeCount === 1)
+          position(host, bar, frame, sel.getRangeAt(0));
+        return;
+      }
       if (
         dragging ||
         board.readonly ||
@@ -241,7 +259,7 @@ export function installTextTools(canvas: unknown) {
       },
       {signal, capture: true},
     );
-    for (const type of ['pointerup', 'pointercancel', 'keyup'])
+    for (const type of ['pointerup', 'pointercancel'])
       doc.addEventListener(
         type,
         () => {
@@ -250,6 +268,14 @@ export function installTextTools(canvas: unknown) {
         },
         {signal, capture: true},
       );
+    doc.addEventListener(
+      'keyup',
+      e => {
+        // Escape can return focus from the toolbar before keyup reaches the editor.
+        if (e.key !== 'Escape') queue();
+      },
+      {signal, capture: true},
+    );
     doc.addEventListener('selectionchange', queue, {signal});
     doc.addEventListener('scroll', queue, {signal, capture: true});
     doc.addEventListener(
@@ -270,17 +296,43 @@ export function installTextTools(canvas: unknown) {
       {signal, capture: true},
     );
     win.addEventListener('resize', queue, {signal});
-    const observer = new win.MutationObserver(() => {
-      if (current) queue();
+    const reposition = () => {
+      if (current?.source.nodeEl === node) queue();
+    };
+    const resize = win.ResizeObserver && new win.ResizeObserver(reposition);
+    const observer = new win.MutationObserver(records => {
+      if (records.some(r => r.type === 'childList')) watchLayout();
+      reposition();
     });
-    const style = {attributes: true, attributeFilter: ['style']};
-    observer.observe(board.canvasEl, style);
-    observer.observe(node, style);
+    const geometry = {attributes: true, attributeFilter: ['style', 'class']};
+    let watched: HTMLElement[] | undefined;
+    function watchLayout() {
+      const next = controls(host);
+      if (
+        watched?.length === next.length &&
+        next.every((el, i) => el === watched?.[i])
+      )
+        return;
+      watched = next;
+      observer.disconnect();
+      resize?.disconnect();
+      observer.observe(board.canvasEl, geometry);
+      observer.observe(node, geometry);
+      observer.observe(host, {childList: true});
+      resize?.observe(host);
+      for (const el of watched) {
+        resize?.observe(el);
+        if (el.parentElement !== host && el.parentElement)
+          observer.observe(el.parentElement, {...geometry, childList: true});
+      }
+    }
+    watchLayout();
     queue();
     return () => {
       events.abort();
       win.cancelAnimationFrame(scheduled);
       observer.disconnect();
+      resize?.disconnect();
       if (current?.source.nodeEl === node) hide();
     };
   }
