@@ -6,6 +6,12 @@ Read, edit, and draw on the same Obsidian canvas. Zoom out to see how your cards
 | --- | --- |
 | ![Connected lecture notes with the middle card selected](docs/screenshots/board-overview.png) | ![The selected card enlarged for reading, with its original paragraphs and an incoming arrow](docs/screenshots/card-close-up.png) |
 
+## What's new in 0.0.8
+
+Hover over the sticky note, pen, eraser, Excalidraw, or Smart review icon on the bottom toolbar. The icon lifts and casts a shadow just like the built-in Canvas tools. The button stays in place, and selected tools keep their active color.
+
+[Release notes and downloads](https://github.com/menomemo/obsidian-canvas-in-flow/releases/tag/0.0.8) · [All changes since 0.0.7](https://github.com/menomemo/obsidian-canvas-in-flow/compare/0.0.7...0.0.8)
+
 ## What's new in 0.0.7
 
 - **[Sticky notes](#add-a-sticky-note)** — Drag the folded-corner icon from the bottom toolbar onto the canvas. Pick a paper color from the card palette.
@@ -24,7 +30,7 @@ Read, edit, and draw on the same Obsidian canvas. Zoom out to see how your cards
 - If one pane fails to sync ink, the other panes still receive it. On a card you're editing, incoming strokes appear when you leave edit mode.
 - If the Excalidraw editor has to close and the original drawing can't be saved, the plugin tries to save a recovery copy. If that fails too, click **Retry save** before quitting Obsidian.
 
-[Release notes and downloads](https://github.com/menomemo/obsidian-canvas-in-flow/releases/tag/0.0.7) · [All changes since 0.0.6](https://github.com/menomemo/obsidian-canvas-in-flow/compare/0.0.6...0.0.7)
+[0.0.7 release notes](https://github.com/menomemo/obsidian-canvas-in-flow/releases/tag/0.0.7) · [All changes since 0.0.6](https://github.com/menomemo/obsidian-canvas-in-flow/compare/0.0.6...0.0.7)
 
 ## Try it on one card
 

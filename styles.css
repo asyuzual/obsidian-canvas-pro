@@ -333,6 +333,29 @@ html.canvas-lod-sized .mod-inside-iframe.is-live-preview .cm-content {
   pointer-events: none;
 }
 
+/* Match the native Canvas toolbar without making click-only tools draggable.
+   Translate the icon separately so the sticky note keeps its flipped corner. */
+@media (hover: hover) {
+  .canvas-card-menu :is(
+    .canvas-lod-sticky-tool,
+    .canvas-lod-ink-pen,
+    .canvas-lod-ink-eraser,
+    .canvas-lod-draw,
+    .canvas-lod-recall-tool
+  ) {
+    &:hover:not([aria-pressed="true"]) {
+      background-color: transparent;
+    }
+    > svg {
+      transition: translate 90ms ease-out;
+    }
+    &:hover > svg {
+      translate: 0 -6px;
+      filter: drop-shadow(0 6px 2px rgb(0 0 0 / 10%));
+    }
+  }
+}
+
 .canvas-card-menu .canvas-lod-ink-eraser[hidden] {
   display: none;
 }
