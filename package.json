@@ -1,7 +1,7 @@
 {
   "name": "canvas-lod",
   "version": "0.1.0",
-  "description": "Draw on cards with ink that follows your edits. Preview pinned cards from nested canvases and review highlights with spaced repetition.",
+  "description": "Draw, organize, and study on the canvas you already know. Get text-aware ink, nested canvases, and spaced repetition without changing how you work.",
   "main": "main.js",
   "scripts": {
     "dev": "node esbuild.config.mjs",
