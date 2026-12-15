@@ -1,6 +1,6 @@
-<p align="center"><strong>Canvas Pro</strong></p>
+<h1 align="center"><strong>Canvas Pro</strong></h1>
 
-<h1 align="center">You’re already a pro.</h1>
+<h3 align="center">You’re already a pro.</h3>
 
 <p align="center">Draw, organize, and study on the canvas you already know.</p>
 
