@@ -1,4 +1,4 @@
-import {label} from './language';
+import {label, pluginName} from './language';
 /**
  * Probe report: a summary of the current canvas viewport.
  *
@@ -37,7 +37,7 @@ export function formatProbe(f: ProbeFacts): string {
   else mode = label('过渡中：部分卡片被卸载', 'Some cards are placeholders');
 
   const lines = [
-    label('Canvas in Flow 探测报告', 'Canvas in Flow diagnostic report'),
+    pluginName + label(' 探测报告', ' diagnostic report'),
     '',
     label(
       `- Obsidian API 版本：${f.apiVersion}`,

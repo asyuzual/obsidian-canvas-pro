@@ -40,6 +40,7 @@ void test('both languages distinguish empty, visible, partial and placeholder mo
             unavailable: ['C'],
             failed: ['D'],
           });
+          assert.ok(report.startsWith('Canvas Pro '));
           assert.ok(report.includes(modes[index]));
           assert.ok(report.includes(on ? '32.2%' : zh ? '未知' : 'unknown'));
           assert.equal(

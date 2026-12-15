@@ -1,10 +1,12 @@
-# Canvas in Flow
+# Canvas Pro
 
-Read, edit, and draw on the same Obsidian canvas. Zoom out to see how your cards fit together, then zoom back in and pick up the sentence you were writing. You can draw right on the text, and your marks follow the words as you edit.
+Open a canvas you already use. Circle a phrase, edit the sentence, and watch the ink move with your words. Pin key cards from [nested canvases](#nested-canvas) to your overview. When it’s time to study, [quiz yourself on highlights](#review-highlights-in-place) right where you wrote them.
 
-| The board at 21% zoom | The selected card up close |
+| After inserting a character inside a circle | After narrowing the card |
 | --- | --- |
-| ![Connected lecture notes with the middle card selected](docs/screenshots/board-overview.png) | ![The selected card enlarged for reading, with its original paragraphs and an incoming arrow](docs/screenshots/card-close-up.png) |
+| ![A red pen circle around the edited phrase in the first paragraph](docs/screenshots/circle-edit.png) | ![The circle splits around the same phrase where it wraps onto a second line](docs/screenshots/circle-wrap.png) |
+
+**Previously Canvas in Flow.** Update the existing plugin to keep your boards, shortcuts, and review history. The plugin ID stays `canvas-lod`.
 
 ## What's new in 0.1.0
 
@@ -54,10 +56,6 @@ Hover over the sticky note, pen, eraser, Excalidraw, or Smart review icon on the
 3. Edit the phrase to read **first rough draft**. The underline stretches to include *rough*. Make the card narrow enough to wrap the phrase and the underline splits across the two lines.
 
 Circles follow text the same way. You can also sketch in a card margin or on the canvas between cards. A sketch on a card travels with it. A sketch in the space between cards stays where you drew it. These strokes are saved in the canvas file. To remove one, use the eraser. Canvas undo brings it back.
-
-| After inserting a character inside a circle | After narrowing the card |
-| --- | --- |
-| ![A red pen circle around the edited phrase in the first paragraph](docs/screenshots/circle-edit.png) | ![The circle splits around the same phrase where it wraps onto a second line](docs/screenshots/circle-wrap.png) |
 
 ## Nested Canvas
 
@@ -126,13 +124,17 @@ Zoom out and each card keeps its layout, including headings, lists, links, and i
 
 When the whole board fits on screen but the text is too small, open the command palette and run **Zoom to a readable text size**. It zooms the view around its center, keeping the spacing between cards.
 
+| The board at 21% zoom | The selected card up close |
+| --- | --- |
+| ![Connected lecture notes with the middle card selected](docs/screenshots/board-overview.png) | ![The selected card enlarged for reading, with its original paragraphs and an incoming arrow](docs/screenshots/card-close-up.png) |
+
 **Independent Canvas features**
 
-Canvas in Flow checks each feature separately on every open canvas. If proportional zoom can't start, Obsidian uses its default zoom and you can keep drawing on cards. **Copy card** also works independently of **Duplicate**, so you can still copy a card to another canvas when duplication is unavailable.
+Canvas Pro checks each feature separately on every open canvas. If proportional zoom can't start, Obsidian uses its default zoom and you can keep drawing on cards. **Copy card** also works independently of **Duplicate**, so you can still copy a card to another canvas when duplication is unavailable.
 
 **Working with large canvases**
 
-When you move or resize a card, Canvas in Flow no longer scans the whole board for ink on each save. If you duplicate three cards, the plugin checks just those three copies for annotations.
+When you move or resize a card, Canvas Pro no longer scans the whole board for ink on each save. If you duplicate three cards, the plugin checks just those three copies for annotations.
 
 ## Make card backgrounds transparent
 
@@ -140,7 +142,7 @@ Select one or more cards and click the **dashed square** next to the color palet
 
 The right-click menu also offers **Hide border and background** and **Restore border and background**.
 
-Canvas in Flow saves this choice on each card in the canvas file. Group outlines and connections stay visible. You can assign a hotkey to **Toggle borders and backgrounds on selected cards**.
+Canvas Pro saves this choice on each card in the canvas file. Group outlines and connections stay visible. You can assign a hotkey to **Toggle borders and backgrounds on selected cards**.
 
 ## Copy and duplicate cards
 
@@ -171,7 +173,7 @@ Requires Obsidian **1.8.7 or later on desktop**, plus Node.js and npm to build t
 
 1. From the project directory, run `npm ci`, then `npm run build`.
 2. In your vault, create the folder `.obsidian/plugins/canvas-lod/` and from the generated `dist/` folder copy `main.js`, `manifest.json`, and `styles.css` into it.
-3. Restart Obsidian and enable **Canvas in Flow** under **Settings → Community plugins**.
+3. Restart Obsidian and enable **Canvas Pro** under **Settings → Community plugins**.
 
 ## Development
 

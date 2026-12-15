@@ -1,3 +1,5 @@
+export {name as pluginName} from '../manifest.json';
+
 let language: 'personal' | 'zh' | 'en' = 'personal';
 
 export function setReleaseLanguage(locale: string) {

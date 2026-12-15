@@ -1,5 +1,5 @@
 import type {TFile, Vault} from 'obsidian';
-import {label} from './language';
+import {label, pluginName} from './language';
 import {attempt} from './lifecycle';
 
 export interface DrawingView {
@@ -22,7 +22,7 @@ function snapshot(view: DrawingView) {
   return JSON.stringify({
     type: 'excalidraw',
     version: 2,
-    source: 'Canvas in Flow',
+    source: pluginName,
     elements,
     appState: scene?.appState ?? {},
     files: scene?.files ?? view.excalidrawAPI?.getFiles?.() ?? {},

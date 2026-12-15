@@ -302,10 +302,8 @@ export default class CanvasLodPlugin extends Plugin {
     const view = this.currentView();
     if (!view) {
       new Notice(
-        label(
-          'Canvas in Flow：先打开一个 canvas。',
-          'Canvas in Flow: Open a canvas first.',
-        ),
+        this.manifest.name +
+          label(' · 请先打开画布。', ' · Open a canvas first.'),
       );
       return;
     }

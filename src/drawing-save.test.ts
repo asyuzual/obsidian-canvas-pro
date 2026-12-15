@@ -150,7 +150,7 @@ void test('forced joins freeze strokes and images once, even across failed recov
         assert.deepEqual(JSON.parse(copies[0]), {
           type: 'excalidraw',
           version: 2,
-          source: 'Canvas in Flow',
+          source: 'Canvas Pro',
           ...expected,
           appState: legacy ? {} : expected.appState,
         });

@@ -1,5 +1,5 @@
 import {toolButton} from './tool-button';
-import {label} from './language';
+import {label, pluginName} from './language';
 import {Notice, TFile, moment, parseLinktext} from 'obsidian';
 import type {App, FileView} from 'obsidian';
 import {mountDrawingEditor, supportsDrawingEditor} from './drawing-editor';
@@ -479,7 +479,8 @@ export class CanvasDrawings {
 function showError(err: unknown, created?: TFile) {
   const message = err instanceof Error ? err.message : String(err);
   new Notice(
-    label('Canvas in Flow：', 'Canvas in Flow: ') +
+    pluginName +
+      ' · ' +
       message +
       (created
         ? label(' 绘图文件在 ', ' Drawing saved at ') + created.path

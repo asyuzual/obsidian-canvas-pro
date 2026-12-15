@@ -1,7 +1,7 @@
 {
   "name": "canvas-lod",
   "version": "0.1.0",
-  "description": "Keep canvas cards readable when zoomed out.",
+  "description": "Draw on cards with ink that follows your edits. Preview pinned cards from nested canvases and review highlights with spaced repetition.",
   "main": "main.js",
   "scripts": {
     "dev": "node esbuild.config.mjs",

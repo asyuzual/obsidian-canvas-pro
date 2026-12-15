@@ -1,12 +1,12 @@
-# Canvas in Flow 0.1.0 子画布使用与验收报告
+# Canvas Pro 0.1.0 子画布使用与验收报告
 
 2026-12-15 · Nested Canvas · 合并基线 0.0.8（`a317fd4`）
 
-0.1.0 将[基于 0.0.7 设计的子画布功能](nested-canvas-plan.zh-CN.md)合入 0.0.8，覆盖 NC-01 至 NC-08。沿用插件 ID `canvas-lod` 和最低 Obsidian 桌面版本 1.8.7。依赖及复习记录格式不变，无需迁移画布。
+0.1.0 将[基于 0.0.7 设计的子画布功能](nested-canvas-plan.zh-CN.md)合入 0.0.8，覆盖 NC-01 至 NC-08。插件由 Canvas in Flow 更名为 Canvas Pro，沿用插件 ID `canvas-lod` 和最低 Obsidian 桌面版本 1.8.7。依赖及复习记录格式不变，无需迁移画布。
 
 ## 五分钟试用
 
-1. 准备一个空的 Obsidian 桌面测试库。将 `main.js`、`manifest.json`、`styles.css` 放进该库的 `.obsidian/plugins/canvas-lod/`，重启后启用 Canvas in Flow。手动升级时只替换这三个文件，保留原有的 `data.json`。
+1. 准备一个空的 Obsidian 桌面测试库。将 `main.js`、`manifest.json`、`styles.css` 放进该库的 `.obsidian/plugins/canvas-lod/`，重启后启用 Canvas Pro。手动升级时只替换这三个文件，保留原有的 `data.json`。
 2. 将[日法教材样例](examples/languages/README.md)的六个 `.canvas` 文件放入测试库根目录。打开 `Language.canvas`，点击「日语入门」的标题进入完整子画布。用左上角返回箭头或面包屑回到进入前的位置。
 3. 打开「初次见面」，选中「换一个名字」，点击[浮动工具栏中 Zen 左侧的图钉](screenshots/nested-pin-toolbar.png)。返回日语页后可在卡内滚动查看第三项。再次进入「初次见面」，单击源卡右上角的紫色图钉即可取消固定。再到「双语复习」修改第一轮练习的正文，等待 Obsidian 保存，分别从日语页和法语页检查同一条更新。
 4. 在任一画布底部点「子画布」图标，可创建同目录文件或搜索关联已有文件。入口添加在当前视图中心，可能与已有卡片重叠，可拖动卡身调整位置。也可用命令面板搜索下表中的命令。

@@ -1,4 +1,4 @@
-"""Check the mathematical models for Canvas in Flow, using z3-solver.
+"""Check the mathematical models for Canvas Pro, using z3-solver.
 
 Each proof asks for a counterexample under the listed preconditions. This
 checks the models, not the DOM, floating-point arithmetic or the TS compiler.
