@@ -1,0 +1,27 @@
+{
+  "nodes": [
+    {
+      "id": "ja",
+      "type": "file",
+      "x": -450,
+      "y": -140,
+      "width": 390,
+      "height": 280,
+      "color": "#C56655",
+      "file": "日语入门.canvas",
+      "canvasLodChild": true
+    },
+    {
+      "id": "fr",
+      "type": "file",
+      "x": 60,
+      "y": -140,
+      "width": 390,
+      "height": 280,
+      "color": "#4077B8",
+      "file": "法语入门.canvas",
+      "canvasLodChild": true
+    }
+  ],
+  "edges": []
+}

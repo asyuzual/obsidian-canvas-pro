@@ -1,0 +1,75 @@
+{
+  "nodes": [
+    {
+      "id": "topic",
+      "type": "text",
+      "x": -450,
+      "y": -250,
+      "width": 390,
+      "height": 140,
+      "color": "#C56655",
+      "text": "いろどり　入門・第3課\nよろしくお願いします",
+      "canvasLodPreview": true
+    },
+    {
+      "id": "goal",
+      "type": "text",
+      "x": 60,
+      "y": -250,
+      "width": 390,
+      "height": 140,
+      "color": "#C56655",
+      "text": "私のこと　·　介绍自己\n报上名字，说说从哪里来。",
+      "canvasLodPreview": true
+    },
+    {
+      "id": "lesson",
+      "type": "file",
+      "x": -450,
+      "y": -30,
+      "width": 390,
+      "height": 280,
+      "color": "#C56655",
+      "file": "初次见面.canvas",
+      "canvasLodChild": true
+    },
+    {
+      "id": "review",
+      "type": "file",
+      "x": 60,
+      "y": -30,
+      "width": 390,
+      "height": 280,
+      "color": "#298578",
+      "file": "双语复习.canvas",
+      "canvasLodChild": true
+    }
+  ],
+  "edges": [
+    {
+      "id": "read",
+      "fromNode": "topic",
+      "fromSide": "bottom",
+      "toNode": "lesson",
+      "toSide": "top",
+      "toEnd": "arrow"
+    },
+    {
+      "id": "speak",
+      "fromNode": "goal",
+      "fromSide": "bottom",
+      "toNode": "review",
+      "toSide": "top",
+      "toEnd": "arrow"
+    },
+    {
+      "id": "next",
+      "fromNode": "lesson",
+      "fromSide": "right",
+      "toNode": "review",
+      "toSide": "left",
+      "toEnd": "arrow",
+      "label": "试一试"
+    }
+  ]
+}

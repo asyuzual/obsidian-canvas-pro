@@ -35,6 +35,7 @@ export function installSelectionTools(
   canvas: unknown,
   wrapper: HTMLElement | undefined,
   getZen: () => {readonly active: boolean; toggle(): void} | null | undefined,
+  getPin: () => {pressed: boolean; title: string; run(): void} | undefined,
 ) {
   const win = wrapper?.ownerDocument.defaultView;
   if (!wrapper || !win?.MutationObserver) return null;
@@ -62,6 +63,9 @@ export function installSelectionTools(
         ),
       );
   });
+  const pin = control('pin', 'pin', () => {
+    attempt('toggle preview pin', () => getPin()?.run());
+  });
   const zen = control('zen', 'focus', () => {
     attempt('toggle Zen', () => getZen()?.toggle());
   });
@@ -87,27 +91,35 @@ export function installSelectionTools(
       if (board.menu?.menuEl === menu) board.menu.render?.();
     });
   }
-  // Update both controls before asking Canvas to measure the row. A
+  // Update all controls before asking Canvas to measure the row. A
   // change of pressed state alone must not reposition the native menu.
   function place(
     row: HTMLElement | null,
     showBorder: boolean,
+    showPin: boolean,
     showZen: boolean,
   ) {
     if (
       border.parentElement === (showBorder ? row : null) &&
+      pin.parentElement === (showPin ? row : null) &&
       zen.parentElement === (showZen ? row : null)
     )
       return;
     if (!showBorder) border.remove();
+    if (!showPin) pin.remove();
     if (!showZen) zen.remove();
     const insert = () => {
       if (!row) return;
       if (showBorder && border.parentElement !== row) {
         const palette = row.querySelector('.lucide-palette')?.closest('button');
         if (palette) palette.after(border);
+        else if (pin.parentElement === row) pin.before(border);
         else if (zen.parentElement === row) zen.before(border);
         else row.appendChild(border);
+      }
+      if (showPin && pin.parentElement !== row) {
+        if (zen.parentElement === row) zen.before(pin);
+        else row.appendChild(pin);
       }
       if (showZen && zen.parentElement !== row) row.appendChild(zen);
     };
@@ -132,12 +144,14 @@ export function installSelectionTools(
     }
     if (
       !menu?.querySelector(
-        ':scope > .clickable-icon:not(.canvas-lod-border-toggle, .canvas-lod-zen-toggle)',
+        ':scope > .clickable-icon:not(.canvas-lod-border-toggle, .canvas-lod-pin-toggle, .canvas-lod-zen-toggle)',
       )
     )
-      return place(null, false, false);
+      return place(null, false, false, false);
     const hide = attempt('border control', () => willHideBorders(canvas));
     if (hide !== undefined) state(border, !hide, borderTitle(hide)!);
+    const preview = attempt('preview pin', getPin);
+    if (preview) state(pin, preview.pressed, preview.title);
     // Groups can be focused even though they have no card border.
     const focus = getZen();
     const showZen = !!focus && (hide !== undefined || canUseCards(canvas));
@@ -152,14 +166,14 @@ export function installSelectionTools(
               'Zen · Focus on the selection and its neighbors',
             ),
       );
-    place(menu, hide !== undefined, showZen);
+    place(menu, hide !== undefined, !!preview, showZen);
   };
   const observer = new win.MutationObserver(() =>
     attempt('selection tools', refresh),
   );
   const destroy = () => {
     observer.disconnect();
-    place(null, false, false);
+    place(null, false, false, false);
   };
   try {
     refresh();

@@ -8,6 +8,8 @@ import {installStickyTool} from './sticky-tool';
 import {label} from './language';
 import {attempt, Features} from './lifecycle';
 import {isNativeCanvas, keepNativeContent} from './native-zoom';
+import {installNested} from './nested-canvas';
+import type {NestedNavigation} from './nested-navigation';
 import {CardTypography} from './reading-size';
 import {installRecall} from './recall';
 import type {RecallMemory} from './recall-memory';
@@ -41,6 +43,7 @@ export function getHost(view: View) {
 type Host = ReturnType<typeof getHost>;
 
 export class CanvasSession extends Features {
+  nested?: ReturnType<typeof installNested>;
   ink?: CanvasInk;
   drawings?: CanvasDrawings;
   typography?: CardTypography;
@@ -52,6 +55,7 @@ export class CanvasSession extends Features {
     view: View,
     private readonly host: Host,
     memory: RecallMemory,
+    nav: NestedNavigation,
   ) {
     super();
     const {canvas, layer} = host;
@@ -73,7 +77,12 @@ export class CanvasSession extends Features {
     });
     let toolbar: ReturnType<typeof installSelectionTools>;
     this.mount(label('卡片边框和背景', 'Card borders and backgrounds'), () =>
-      installCardBorders(canvas, () => toolbar?.refresh(), textTools?.mark),
+      installCardBorders(
+        canvas,
+        () => toolbar?.refresh(),
+        textTools?.mark,
+        data => this.nested?.preview.refresh(data),
+      ),
     );
     this.mount('Zen', () => {
       this.zen = installZen(canvas, host.wrapper);
@@ -81,7 +90,12 @@ export class CanvasSession extends Features {
       return this.zen;
     });
     this.mount(label('选区工具栏', 'Selection toolbar'), () => {
-      toolbar = installSelectionTools(canvas, host.wrapper, () => this.zen);
+      toolbar = installSelectionTools(
+        canvas,
+        host.wrapper,
+        () => this.zen,
+        () => this.nested?.pinTool(),
+      );
       return toolbar;
     });
     this.mount(label('便签', 'Sticky notes'), () =>
@@ -100,6 +114,13 @@ export class CanvasSession extends Features {
     this.mount(label('原地复习', 'Active Recall'), () => {
       this.recall = installRecall(canvas, memory);
       return this.recall;
+    });
+    this.mount(label('子画布', 'Child canvases'), () => {
+      this.nested = installNested(app, view, canvas, nav, () =>
+        toolbar?.refresh(),
+      );
+      toolbar?.refresh();
+      return this.nested;
     });
   }
 

@@ -10,6 +10,8 @@ import {newSticky} from './sticky-tool';
 import {formatProbe} from './probe';
 import type {ProbeFacts} from './probe';
 import {canZoom, zoomToReadableText} from './readable-zoom';
+import {nestedCommands} from './nested-canvas';
+import {NestedNavigation} from './nested-navigation';
 import {RecallMemory} from './recall-memory';
 
 declare const BILINGUAL_RELEASE: boolean;
@@ -79,6 +81,7 @@ function collectProbe(view: View, session?: CanvasSession): ProbeFacts {
 }
 
 export default class CanvasLodPlugin extends Plugin {
+  private readonly nav = new NestedNavigation();
   private readonly memory = new RecallMemory(this);
   private readonly sessions = new Map<View, CanvasSession>();
   private stopped = false;
@@ -121,6 +124,9 @@ export default class CanvasLodPlugin extends Plugin {
         if (!view || canvasOf(view) !== board) return;
         const session = this.sessions.get(view);
         if (!session) return;
+        attempt('nested menu', () =>
+          session.nested?.menu(menu, false, unchanged),
+        );
         const {zen, recall} = session;
         const action = (title: string, icon: string, toggle: () => void) => {
           menu.addItem(item =>
@@ -149,6 +155,11 @@ export default class CanvasLodPlugin extends Plugin {
           );
       }),
     );
+    const nested = nestedCommands();
+    for (const id of Object.keys(nested) as (keyof typeof nested)[])
+      this.registerCanvasCommand('nested-' + id, nested[id], view =>
+        this.sessions.get(view)?.nested?.action(id),
+      );
     this.registerCanvasCommand(
       'zen',
       label('切换 Zen 聚焦模式', 'Toggle Zen focus'),
@@ -233,6 +244,9 @@ export default class CanvasLodPlugin extends Plugin {
     attempt('file open', () =>
       this.registerEvent(workspace.on('file-open', sync)),
     );
+    attempt('rename navigation', () =>
+      this.registerEvent(this.app.vault.on('rename', sync)),
+    );
     attempt('theme', () =>
       this.registerEvent(
         workspace.on('css-change', () => {
@@ -248,6 +262,7 @@ export default class CanvasLodPlugin extends Plugin {
     this.stopped = true;
     for (const session of this.sessions.values()) session.destroy();
     this.sessions.clear();
+    this.nav.destroy();
   }
 
   private syncViews() {
@@ -266,13 +281,17 @@ export default class CanvasLodPlugin extends Plugin {
       attempt('canvas view', () => {
         const host = getHost(view);
         const session = this.sessions.get(view);
-        if (session?.matches(host)) return session.retryMissing();
+        if (session?.matches(host)) {
+          session.retryMissing();
+          session.nested?.sync();
+          return;
+        }
         this.sessions.delete(view);
         session?.destroy();
         if (host.layer || host.canvas)
           this.sessions.set(
             view,
-            new CanvasSession(this.app, view, host, this.memory),
+            new CanvasSession(this.app, view, host, this.memory, this.nav),
           );
       });
     }

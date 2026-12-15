@@ -1,0 +1,73 @@
+{
+  "nodes": [
+    {
+      "id": "greet",
+      "type": "text",
+      "x": -450,
+      "y": -185,
+      "width": 390,
+      "height": 140,
+      "color": "#298578",
+      "text": "第一轮　·　打招呼\n你在语言交换会上遇到了新搭档。",
+      "canvasLodPreview": true
+    },
+    {
+      "id": "respond",
+      "type": "text",
+      "x": 60,
+      "y": -185,
+      "width": 390,
+      "height": 140,
+      "color": "#298578",
+      "text": "第二轮　·　说说家乡\n换一种语言，介绍你的名字和家乡。",
+      "canvasLodPreview": true
+    },
+    {
+      "id": "ja-example",
+      "type": "text",
+      "x": -450,
+      "y": 45,
+      "width": 390,
+      "height": 140,
+      "color": "#C56655",
+      "text": "日语示例\nはじめまして。ミカです。\n大阪から来ました。"
+    },
+    {
+      "id": "fr-example",
+      "type": "text",
+      "x": 60,
+      "y": 45,
+      "width": 390,
+      "height": 140,
+      "color": "#4077B8",
+      "text": "法语示例\nBonjour, je m’appelle Camille.\nJe suis de Lyon."
+    }
+  ],
+  "edges": [
+    {
+      "id": "rounds",
+      "fromNode": "greet",
+      "fromSide": "right",
+      "toNode": "respond",
+      "toSide": "left",
+      "toEnd": "arrow",
+      "label": "换语言"
+    },
+    {
+      "id": "ja-check",
+      "fromNode": "greet",
+      "fromSide": "bottom",
+      "toNode": "ja-example",
+      "toSide": "top",
+      "toEnd": "arrow"
+    },
+    {
+      "id": "fr-check",
+      "fromNode": "respond",
+      "fromSide": "bottom",
+      "toNode": "fr-example",
+      "toSide": "top",
+      "toEnd": "arrow"
+    }
+  ]
+}

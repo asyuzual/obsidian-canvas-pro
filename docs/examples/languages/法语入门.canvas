@@ -1,0 +1,75 @@
+{
+  "nodes": [
+    {
+      "id": "topic",
+      "type": "text",
+      "x": -450,
+      "y": -250,
+      "width": 390,
+      "height": 140,
+      "color": "#4077B8",
+      "text": "Français interactif\nChapitre 01　·　Bonjour!",
+      "canvasLodPreview": true
+    },
+    {
+      "id": "goal",
+      "type": "text",
+      "x": 60,
+      "y": -250,
+      "width": 390,
+      "height": 140,
+      "color": "#4077B8",
+      "text": "Je me présente　·　介绍自己\n先问候，再请对方介绍自己。",
+      "canvasLodPreview": true
+    },
+    {
+      "id": "lesson",
+      "type": "file",
+      "x": -450,
+      "y": -30,
+      "width": 390,
+      "height": 280,
+      "color": "#4077B8",
+      "file": "问候与介绍.canvas",
+      "canvasLodChild": true
+    },
+    {
+      "id": "review",
+      "type": "file",
+      "x": 60,
+      "y": -30,
+      "width": 390,
+      "height": 280,
+      "color": "#298578",
+      "file": "双语复习.canvas",
+      "canvasLodChild": true
+    }
+  ],
+  "edges": [
+    {
+      "id": "read",
+      "fromNode": "topic",
+      "fromSide": "bottom",
+      "toNode": "lesson",
+      "toSide": "top",
+      "toEnd": "arrow"
+    },
+    {
+      "id": "speak",
+      "fromNode": "goal",
+      "fromSide": "bottom",
+      "toNode": "review",
+      "toSide": "top",
+      "toEnd": "arrow"
+    },
+    {
+      "id": "next",
+      "fromNode": "lesson",
+      "fromSide": "right",
+      "toNode": "review",
+      "toSide": "left",
+      "toEnd": "arrow",
+      "label": "试一试"
+    }
+  ]
+}

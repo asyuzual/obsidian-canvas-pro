@@ -59,6 +59,51 @@ void test('file prompts follow the note, text prompts stay on their own canvas, 
     }),
   ));
 
+void test('extracted text keeps its prompt IDs, duplicates stay independent and child previews never enter a round', () => {
+  function keys(
+    path: string,
+    id: string,
+    data: {
+      type: string;
+      file?: string;
+      canvasLodRecallSource?: unknown;
+      canvasLodChild?: boolean;
+    },
+  ) {
+    const note = card(id);
+    note.highlight('復習');
+    note.highlight('復習');
+    const ids: string[] = [];
+    addHighlights({...note, getData: () => data}, path, (_, key) =>
+      ids.push(key),
+    );
+    return ids;
+  }
+  const text = {type: 'text'};
+  const original = keys('A.canvas', 'id', text);
+  assert.equal(original.length, 2);
+  const moved = {...text, canvasLodRecallSource: 'A.canvas'};
+  assert.deepEqual(keys('B.canvas', 'id', moved), original);
+  assert.notDeepEqual(keys('B.canvas', 'copy', moved), original);
+  assert.deepEqual(
+    keys('A.canvas', 'id', {...text, canvasLodRecallSource: {}}),
+    original,
+  );
+  const note = {type: 'file', file: 'note.md'};
+  assert.deepEqual(
+    keys('B.canvas', 'id', {...note, canvasLodRecallSource: 'A.canvas'}),
+    keys('A.canvas', 'id', note),
+  );
+  assert.deepEqual(
+    keys('A.canvas', 'id', {
+      type: 'file',
+      file: 'B.canvas',
+      canvasLodChild: true,
+    }),
+    [],
+  );
+});
+
 void test('a selected group keeps its original review scope after selection changes', () => {
   const group = card('group', undefined, true);
   const child = card('child');

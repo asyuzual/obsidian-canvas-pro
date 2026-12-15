@@ -45,6 +45,7 @@ export function installCardBorders(
   value: unknown,
   onChange?: () => void,
   onCard?: (id: string, notes: unknown) => void,
+  onImport?: (data: unknown) => void,
 ) {
   const canvas = value as Board;
   if (
@@ -83,6 +84,7 @@ export function installCardBorders(
       // Another plugin can retain this wrapper across unload and reload.
       if (mounted.get(canvas) === notify) {
         attempt('import borders', () => refresh(args[0]));
+        if (onImport) attempt('import previews', () => onImport(args[0]));
         notify();
       }
     }

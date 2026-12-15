@@ -6,11 +6,24 @@ Read, edit, and draw on the same Obsidian canvas. Zoom out to see how your cards
 | --- | --- |
 | ![Connected lecture notes with the middle card selected](docs/screenshots/board-overview.png) | ![The selected card enlarged for reading, with its original paragraphs and an incoming arrow](docs/screenshots/card-close-up.png) |
 
+## What's new in 0.1.0
+
+**[Nested Canvas](#nested-canvas)** lets you split a large board into smaller canvases and choose what stays visible on the parent.
+
+- Create a child canvas, link an existing one, or [move a selection into its own canvas](#move-a-selection-into-its-own-canvas).
+- Pin cards to a read-only preview. If two courses share a practice board, edit a prompt once and both courses show the change.
+- Follow the breadcrumb back to the spot and zoom level you left in this tab.
+
+Existing boards need no migration. When updating manually, replace only `main.js`, `manifest.json`, and `styles.css`. Keep `data.json` for your settings and review progress.
+
+<details>
+<summary>Earlier releases</summary>
+
 ## What's new in 0.0.8
 
 Hover over the sticky note, pen, eraser, Excalidraw, or Smart review icon on the bottom toolbar. The icon lifts and casts a shadow just like the built-in Canvas tools. The button stays in place, and selected tools keep their active color.
 
-[Release notes and downloads](https://github.com/menomemo/obsidian-canvas-in-flow/releases/tag/0.0.8) · [All changes since 0.0.7](https://github.com/menomemo/obsidian-canvas-in-flow/compare/0.0.7...0.0.8)
+[0.0.8 release notes](https://github.com/menomemo/obsidian-canvas-in-flow/releases/tag/0.0.8) · [All changes since 0.0.7](https://github.com/menomemo/obsidian-canvas-in-flow/compare/0.0.7...0.0.8)
 
 ## What's new in 0.0.7
 
@@ -32,6 +45,8 @@ Hover over the sticky note, pen, eraser, Excalidraw, or Smart review icon on the
 
 [0.0.7 release notes](https://github.com/menomemo/obsidian-canvas-in-flow/releases/tag/0.0.7) · [All changes since 0.0.6](https://github.com/menomemo/obsidian-canvas-in-flow/compare/0.0.6...0.0.7)
 
+</details>
+
 ## Try it on one card
 
 1. Open a canvas and type **the first draft** on a text card.
@@ -43,6 +58,33 @@ Circles follow text the same way. You can also sketch in a card margin or on the
 | After inserting a character inside a circle | After narrowing the card |
 | --- | --- |
 | ![A red pen circle around the edited phrase in the first paragraph](docs/screenshots/circle-edit.png) | ![The circle splits around the same phrase where it wraps onto a second line](docs/screenshots/circle-wrap.png) |
+
+## Nested Canvas
+
+Click **Child canvases** on the bottom toolbar or use the command palette. **Create child canvas** makes a separate `.canvas` file beside the current one. **Link existing canvas** lets you search the vault by name or path. Both add a standard file card near the center of the view. Drag the body to move it.
+
+1. Click the card title or its arrow to open the child in the current tab.
+2. Select one or more cards and click the **pin** beside Zen. A mixed selection becomes fully pinned. Click again to unpin the selection. You can also right-click and choose **Pin to preview** or **Unpin from preview**.
+3. Click the pin on a card's top-right corner to unpin just that card, even when several cards are selected.
+4. Use the back arrow or click a canvas in the breadcrumb to return to the view you left. Each tab remembers its own path for the session.
+
+![The pin beside Zen toggles the selection. The pin on the card removes just that card from the preview.](docs/screenshots/nested-pin-toolbar.png)
+
+Edit the source in the child. Each parent updates after the source saves. With no pins, the entry shows only the title and open control. The read-only preview scrolls when needed and keeps the same content at every zoom.
+
+![A Japanese lesson with pinned examples, a shared practice canvas and a breadcrumb](docs/screenshots/nested-japanese.png)
+
+### Move a selection into its own canvas
+
+Finish editing and close other views of the same source canvas. Select cards or a group, right-click **Extract selection to canvas**, then review the edge counts and confirm the name. Selecting a group for extraction includes its contents. Internal edges move with the cards. Crossing edges stay in the parent, with the moved end attached to the new entry. The plugin retains the original endpoint IDs, edge direction, labels and styles. Freehand ink on the board stays there. Ink and margin notes attached to a card move with it.
+
+**Undo affects the parent only.** The child file remains available. If saving is interrupted, check both files before retrying. A missing child offers **Relink** and **Remove entry**. Removing the entry also removes its attached edges after confirmation. The child file is untouched.
+
+### Compatibility and sample vault
+
+All parents share the pins stored on the child nodes. Text and Markdown display as plain text. Common local raster images appear inline. Links, groups, other files and deeper canvases display their URL, label or file reference. Pin a group with a title or background to preview the group itself. Select its individual cards to show their contents. No external page or nested canvas is rendered by the preview.
+
+Only entries created or linked with this feature get the preview. Disabling the plugin leaves ordinary Canvas files and file cards. Try it in a separate vault using the [Japanese and French sample boards](docs/examples/languages/README.md). See the [Chinese guide and compatibility report](docs/nested-canvas-report.zh-CN.md) for details.
 
 ## Add a sticky note
 
@@ -145,4 +187,4 @@ Run `npm run dev` to rebuild on save, `npm test` to run the tests, and `npm run 
 
 If something stops working, run **Probe the open canvas** from the command palette. It copies the zoom level and visible card count, along with a list of features that are available, unsupported, or failed to start.
 
-To publish a release, update the version in `manifest.json` and `package.json`, add the version and its minimum Obsidian version to `versions.json`, then push a matching annotated Git tag. The release workflow tests, builds, and publishes the plugin.
+Keep the version in `manifest.json`, `package.json`, and the root package in `package-lock.json` in sync. Add the version and its minimum Obsidian version to `versions.json`. Pushing a matching annotated Git tag triggers the release workflow, which tests, builds, and publishes the plugin with the tag message as its release notes.

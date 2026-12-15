@@ -5,7 +5,12 @@ interface Note {
   id: string;
   nodeEl: HTMLElement;
   getBBox(): unknown;
-  getData(): {type: string; file?: string};
+  getData(): {
+    type: string;
+    file?: string;
+    canvasLodRecallSource?: unknown;
+    canvasLodChild?: unknown;
+  };
 }
 
 export interface RecallBoard {
@@ -110,7 +115,13 @@ export function addHighlights(
   if (!marks.length) return;
   const data = node.getData();
   if (data.type !== 'text' && data.type !== 'file') return;
-  const source = data.file ? ['file', data.file] : ['text', path, node.id];
+  if (data.type === 'file' && data.canvasLodChild === true) return;
+  // A moved text card retains its original canvas and node ID. A native
+  // duplicate gets a fresh node ID, so it still has independent progress.
+  const origin = data.canvasLodRecallSource;
+  const original =
+    typeof origin === 'string' && /\.canvas$/i.test(origin) ? origin : path;
+  const source = data.file ? ['file', data.file] : ['text', original, node.id];
   const occurrences = new Map<string, number>();
   const paragraphs = new Map<Element, string>();
   for (const mark of Array.from(marks)) {

@@ -1,0 +1,71 @@
+{
+  "nodes": [
+    {
+      "id": "name",
+      "type": "text",
+      "x": -450,
+      "y": -185,
+      "width": 390,
+      "height": 140,
+      "color": "#4077B8",
+      "text": "Comment vous appelez-vous?\n请问您怎么称呼？",
+      "canvasLodPreview": true
+    },
+    {
+      "id": "origin",
+      "type": "text",
+      "x": 60,
+      "y": -185,
+      "width": 390,
+      "height": 140,
+      "color": "#4077B8",
+      "text": "Je suis de Paris.\n我来自巴黎。",
+      "canvasLodPreview": true
+    },
+    {
+      "id": "try-name",
+      "type": "text",
+      "x": -450,
+      "y": 45,
+      "width": 390,
+      "height": 140,
+      "text": "交换角色\n用 Camille 这个名字回答。再请对方介绍自己。"
+    },
+    {
+      "id": "try-origin",
+      "type": "text",
+      "x": 60,
+      "y": 45,
+      "width": 390,
+      "height": 140,
+      "text": "换一座城市\n假设你来自里昂。保留 de，换掉后面的地名。"
+    }
+  ],
+  "edges": [
+    {
+      "id": "say-name",
+      "fromNode": "name",
+      "fromSide": "bottom",
+      "toNode": "try-name",
+      "toSide": "top",
+      "toEnd": "arrow"
+    },
+    {
+      "id": "say-origin",
+      "fromNode": "origin",
+      "fromSide": "bottom",
+      "toNode": "try-origin",
+      "toSide": "top",
+      "toEnd": "arrow"
+    },
+    {
+      "id": "combine",
+      "fromNode": "try-name",
+      "fromSide": "right",
+      "toNode": "try-origin",
+      "toSide": "left",
+      "toEnd": "arrow",
+      "label": "连起来说"
+    }
+  ]
+}

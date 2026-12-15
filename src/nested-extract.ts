@@ -1,0 +1,130 @@
+import type {CanvasData, CanvasFileData} from 'obsidian/canvas';
+
+function identifier(value: unknown): value is string {
+  return typeof value === 'string' && !!value.trim();
+}
+
+function canvasPath(value: unknown): value is string {
+  return identifier(value) && /\.canvas$/i.test(value);
+}
+
+function validNode(node: CanvasData['nodes'][number]) {
+  const {x, y, width, height} = node;
+  if (
+    ![x, y, width, height, x + width, y + height].every(Number.isFinite) ||
+    width <= 0 ||
+    height <= 0
+  )
+    return false;
+  switch (node.type) {
+    case 'text':
+      return typeof node.text === 'string';
+    case 'file':
+      return identifier(node.file);
+    case 'link':
+      return typeof node.url === 'string';
+    case 'group':
+      return true;
+    default:
+      return false;
+  }
+}
+
+/** Both endpoints can move, even on separate extractions. Record the path
+ * down through the replaced nodes, nearest child first, on each side. */
+function redirect(
+  edge: CanvasData['edges'][number],
+  from: boolean,
+  entryId: string,
+) {
+  const field = from ? 'canvasLodFromNodes' : 'canvasLodToNodes';
+  const end = from ? 'fromNode' : 'toNode';
+  const previous: unknown = edge[field];
+  if (previous !== undefined) {
+    if (!Array.isArray(previous)) throw new Error('Invalid endpoint history');
+    for (const id of previous)
+      if (!identifier(id)) throw new Error('Invalid endpoint ID');
+  }
+  edge[field] = [edge[end], ...(previous ?? [])];
+  edge[end] = entryId;
+}
+
+/** Work on a detached snapshot. Native import may mutate its argument, and
+ * the caller still needs the exact original for conflict checks and undo. */
+export function extractPlan(
+  source: CanvasData,
+  selected: ReadonlySet<string>,
+  entry: CanvasFileData,
+  sourcePath: string,
+): {parent: CanvasData; child: CanvasData; crossing: number} {
+  if (
+    !Array.isArray(source.nodes) ||
+    !Array.isArray(source.edges) ||
+    !selected.size ||
+    !canvasPath(sourcePath) ||
+    entry.type !== 'file' ||
+    entry.canvasLodChild !== true ||
+    !validNode(entry) ||
+    !canvasPath(entry.file) ||
+    entry.file === sourcePath
+  )
+    throw new Error('Invalid extraction');
+
+  const used = new Set<string>();
+  function reserve(id: string) {
+    if (!identifier(id) || used.has(id)) throw new Error('Invalid canvas ID');
+    used.add(id);
+  }
+  reserve(entry.id);
+  const {nodes, edges, ...metadata} = structuredClone(source);
+  const portal = structuredClone(entry);
+  const child: CanvasData = {nodes: [], edges: []};
+  const parent: CanvasData = {...metadata, nodes: [], edges: []};
+  const nodeIds = new Set<string>();
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const node of nodes) {
+    reserve(node.id);
+    nodeIds.add(node.id);
+    if (!validNode(node)) throw new Error('Invalid canvas node');
+    if (!selected.has(node.id)) {
+      parent.nodes.push(node);
+      continue;
+    }
+    if (!child.nodes.length) parent.nodes.push(portal);
+    child.nodes.push(node);
+    minX = Math.min(minX, node.x);
+    minY = Math.min(minY, node.y);
+    maxX = Math.max(maxX, node.x + node.width);
+    maxY = Math.max(maxY, node.y + node.height);
+    if (node.type === 'text') {
+      // Keep the original FSRS identity across successive extractions.
+      if (node.canvasLodRecallSource === undefined)
+        node.canvasLodRecallSource = sourcePath;
+      else if (!canvasPath(node.canvasLodRecallSource))
+        throw new Error('Invalid recall source');
+    }
+  }
+  if (child.nodes.length !== selected.size)
+    throw new Error('Selection has changed');
+  portal.x = Math.round((minX + maxX - portal.width) / 2);
+  portal.y = Math.round((minY + maxY - portal.height) / 2);
+  if (!validNode(portal)) throw new Error('Invalid extraction position');
+
+  let crossing = 0;
+  for (const edge of edges) {
+    reserve(edge.id);
+    if (!nodeIds.has(edge.fromNode) || !nodeIds.has(edge.toNode))
+      throw new Error('Dangling edge');
+    const from = selected.has(edge.fromNode);
+    const to = selected.has(edge.toNode);
+    if (from !== to) {
+      redirect(edge, from, portal.id);
+      crossing++;
+    }
+    (from && to ? child : parent).edges.push(edge);
+  }
+  return {parent, child, crossing};
+}

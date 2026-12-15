@@ -1,1 +1,7 @@
-module.exports = ['main.js', 'test-dist/', 'dist/', 'node_modules/'];
+module.exports = [
+  'main.js',
+  'test-dist/',
+  'test-vault/',
+  'dist/',
+  'node_modules/',
+];

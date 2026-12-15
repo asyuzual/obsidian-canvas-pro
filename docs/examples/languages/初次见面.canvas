@@ -1,0 +1,71 @@
+{
+  "nodes": [
+    {
+      "id": "name",
+      "type": "text",
+      "x": -450,
+      "y": -185,
+      "width": 390,
+      "height": 140,
+      "color": "#C56655",
+      "text": "はじめまして。トンです。\n初次见面，我叫 Ton。",
+      "canvasLodPreview": true
+    },
+    {
+      "id": "origin",
+      "type": "text",
+      "x": 60,
+      "y": -185,
+      "width": 390,
+      "height": 140,
+      "color": "#C56655",
+      "text": "タイから来ました。\n我从泰国来。",
+      "canvasLodPreview": true
+    },
+    {
+      "id": "try-name",
+      "type": "text",
+      "x": -450,
+      "y": 45,
+      "width": 390,
+      "height": 140,
+      "text": "换一个名字\n你叫美香。向第一次见面的同学打招呼，再说出自己的名字。"
+    },
+    {
+      "id": "try-origin",
+      "type": "text",
+      "x": 60,
+      "y": 45,
+      "width": 390,
+      "height": 140,
+      "text": "换一个地点\n你来自大阪。把地名放在「から」前面，完整说一遍。"
+    }
+  ],
+  "edges": [
+    {
+      "id": "say-name",
+      "fromNode": "name",
+      "fromSide": "bottom",
+      "toNode": "try-name",
+      "toSide": "top",
+      "toEnd": "arrow"
+    },
+    {
+      "id": "say-origin",
+      "fromNode": "origin",
+      "fromSide": "bottom",
+      "toNode": "try-origin",
+      "toSide": "top",
+      "toEnd": "arrow"
+    },
+    {
+      "id": "combine",
+      "fromNode": "try-name",
+      "fromSide": "right",
+      "toNode": "try-origin",
+      "toSide": "left",
+      "toEnd": "arrow",
+      "label": "连起来说"
+    }
+  ]
+}

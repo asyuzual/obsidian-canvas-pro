@@ -101,7 +101,7 @@ html.canvas-lod-sized .theme-dark .mod-inside-iframe :is(.cm-highlight, .cm-form
   color: var(--text-normal);
 }
 
-.canvas-menu > .canvas-lod-border-toggle[aria-pressed="true"] {
+.canvas-menu > :is(.canvas-lod-border-toggle, .canvas-lod-pin-toggle)[aria-pressed="true"] {
   color: var(--text-accent);
   background-color: var(--background-modifier-active-hover);
 }
@@ -341,7 +341,8 @@ html.canvas-lod-sized .mod-inside-iframe.is-live-preview .cm-content {
     .canvas-lod-ink-pen,
     .canvas-lod-ink-eraser,
     .canvas-lod-draw,
-    .canvas-lod-recall-tool
+    .canvas-lod-recall-tool,
+    .canvas-lod-nested-tool
   ) {
     &:hover:not([aria-pressed="true"]) {
       background-color: transparent;
@@ -725,3 +726,185 @@ html.canvas-lod-sized.canvas-lod-sticky:not(.canvas-lod-borderless) > body {
     [data-cif-margin="delete"] { margin-inline-end: auto; }
   }
 }
+
+/* The breadcrumb stays outside the canvas transform. Keep the last visits
+   visible in narrow panes and leave room for native controls. */
+.canvas-wrapper > .canvas-lod-crumbs {
+  position: absolute;
+  top: 12px;
+  inset-inline-start: 12px;
+  z-index: var(--layer-popover);
+  display: flex;
+  align-items: center;
+  max-width: calc(100% - 84px);
+  overflow-x: auto;
+  scrollbar-width: thin;
+  padding: 3px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 10px;
+  box-shadow: var(--shadow-s);
+  background: var(--background-primary);
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+  user-select: none;
+  pointer-events: auto;
+  --icon-size: 16px;
+
+  > button, > span[aria-current] {
+    flex: none;
+    padding-inline: 8px;
+    max-width: 16ch;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  > button {
+    display: block;
+    height: 28px;
+    border-radius: 6px;
+    box-shadow: none;
+    background: transparent;
+    font-size: inherit;
+    color: inherit;
+    cursor: pointer;
+    &:hover, &:focus-visible {
+      color: var(--text-normal);
+      background: var(--background-modifier-hover);
+    }
+    &:first-child {
+      display: flex;
+      position: sticky;
+      inset-inline-start: 0;
+      background: var(--background-primary);
+    }
+  }
+  > span[aria-current] {
+    color: var(--text-normal);
+    font-weight: var(--font-medium);
+  }
+}
+
+.canvas-wrapper:is(.canvas-lod-inking, :has(> .canvas-lod-zen, > .canvas-lod-recall-bar)) > .canvas-lod-crumbs {
+  display: none;
+}
+
+/* Only marked file cards replace the native minimap. Keep Canvas in charge
+   of sizing, connectors, selection and drag gestures on the preview body. */
+.canvas-node.canvas-lod-entry {
+  > .canvas-node-label, > .canvas-node-container > :is(.canvas-node-content, .canvas-node-placeholder) {
+    display: none;
+  }
+}
+.canvas-lod-child {
+  position: absolute;
+  inset: 3px;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--radius-m);
+  overflow: hidden;
+  pointer-events: none;
+  color: var(--text-normal);
+  font-size: var(--font-text-size, 16px);
+  line-height: 1.5;
+}
+.canvas-lod-child-heading {
+  flex: none;
+  padding: 10px 12px;
+  font-weight: var(--font-semibold);
+  font-size: 1.12em;
+  > span { padding-inline: 8px; overflow-wrap: anywhere; }
+}
+.canvas-lod-child-heading button.canvas-lod-child-open {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  height: auto;
+  min-height: 40px;
+  border: none;
+  background: transparent;
+  padding: 6px 8px;
+  color: inherit;
+  font-size: inherit;
+  font-weight: inherit;
+  box-shadow: none;
+  cursor: pointer;
+  pointer-events: auto;
+  &:hover, &:focus-visible { background: var(--background-modifier-hover); }
+  > span:nth-child(2) {
+    flex: 1;
+    overflow: hidden;
+    white-space: nowrap;
+    text-align: start;
+    text-overflow: ellipsis;
+  }
+  > span:is(:first-child,:last-child) {
+    flex: none;
+    display: flex;
+    color: var(--text-muted);
+    --icon-size: 19px;
+  }
+}
+.canvas-lod-previews {
+  min-height: 0;
+  padding-inline: 20px;
+  margin-block-end: 10px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  pointer-events: auto;
+  scrollbar-width: thin;
+}
+.canvas-lod-preview-item {
+  padding-block: 13px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  border-top: 1px solid var(--background-modifier-border);
+  img { max-width: 100%; height: auto; display: block; }
+}
+.canvas .canvas-node-resizer.canvas-lod-over-pin {
+  cursor: pointer;
+}
+.canvas > .canvas-node > button.canvas-lod-preview-pin {
+  z-index: 2;
+  position: absolute;
+  inset-block-start: -14px;
+  inset-inline-end: 14px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: 0;
+  padding: 5px;
+  pointer-events: auto;
+  cursor: pointer;
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+  border-radius: 50%;
+  box-shadow: var(--shadow-s);
+  --icon-size: 14px;
+  &:hover, &:focus-visible, &.canvas-lod-over-pin {
+    background: var(--interactive-accent-hover);
+    color: var(--text-on-accent);
+    box-shadow: 0 0 0 2px var(--background-primary), var(--shadow-s);
+  }
+}
+.canvas-wrapper:is(.mod-readonly, .canvas-lod-inking) .canvas > .canvas-node > button.canvas-lod-preview-pin,
+.canvas > .canvas-node.is-editing > button.canvas-lod-preview-pin {
+  pointer-events: none;
+}
+.canvas-lod-child-error {
+  padding: 0 20px;
+  > span { display: block; margin-bottom: 12px; color: var(--text-error); }
+  > button { pointer-events: auto; margin-inline-end: 8px; }
+}
+.canvas-lod-child-form {
+  > input { width: 100%; margin-bottom: 8px; }
+  .setting-item-description { overflow-wrap: anywhere; }
+}
+.canvas-wrapper.canvas-lod-inking :is(.canvas-lod-child button, .canvas-lod-previews) {
+  pointer-events: none;
+}
+.canvas-wrapper.canvas-lod-inking .canvas-lod-nested-tool { display: none; }
+.canvas-wrapper.mod-readonly .canvas-lod-child-error button { display: none; }
