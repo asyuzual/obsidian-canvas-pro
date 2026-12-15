@@ -19,7 +19,10 @@ Read, edit, and draw on the same Obsidian canvas. Zoom out to see how your cards
 - If a margin note changes elsewhere, your draft stays open so you can copy it.
 - Selecting across two highlights no longer merges them into one review item.
 - Review stays on your selected cards after an undo. Pressing `Esc` in a sidebar input leaves the review open.
-- If the original Excalidraw file disappears during a save, the plugin tries to save a recovery copy when the editor is forced to close.
+- On large canvases, moving the eraser over an unmarked card no longer triggers a full scan of the board at every step.
+- **Duplicate** checks that the new cards and their connections are in place. If only some were created, undo the change before trying again.
+- If one pane fails to sync ink, the other panes still receive it. On a card you're editing, incoming strokes appear when you leave edit mode.
+- If the Excalidraw editor has to close and the original drawing can't be saved, the plugin tries to save a recovery copy. If that fails too, click **Retry save** before quitting Obsidian.
 
 [Release notes and downloads](https://github.com/menomemo/obsidian-canvas-in-flow/releases/tag/0.0.7) · [All changes since 0.0.6](https://github.com/menomemo/obsidian-canvas-in-flow/compare/0.0.6...0.0.7)
 
