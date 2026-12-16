@@ -12,7 +12,7 @@
     "lint": "gts lint && eslint esbuild.config.mjs tools",
     "fix": "gts fix"
   },
-  "author": "menomemo",
+  "author": "asyuzual",
   "license": "MIT",
   "devDependencies": {
     "@types/node": "^22.7.5",
