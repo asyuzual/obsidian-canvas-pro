@@ -11,7 +11,7 @@
 
 ![Canvas Pro — visual notes, annotations and active recall](docs/screenshots/hero.png)
 
-**Latest release (0.1.1):** The text selection toolbar now avoids overlapping the card toolbar, including on wrapped titles. [Release notes & downloads](https://github.com/menomemo/obsidian-canvas-in-flow/releases/tag/0.1.1).
+**Latest release (0.1.1):** The text selection toolbar now avoids overlapping the card toolbar, including on wrapped titles. [Release notes & downloads](https://github.com/asyuzual/obsidian-canvas-pro/releases/tag/0.1.1).
 
 ## Features
 
@@ -145,7 +145,7 @@ Requires Obsidian **1.8.7 or later on desktop**.
 <details>
 <summary>Manual installation or update</summary>
 
-Download `main.js`, `manifest.json`, and `styles.css` from the [latest release](https://github.com/menomemo/obsidian-canvas-in-flow/releases/latest). Place them in `.obsidian/plugins/canvas-lod/` inside your vault. Restart Obsidian and enable the plugin.
+Download `main.js`, `manifest.json`, and `styles.css` from the [latest release](https://github.com/asyuzual/obsidian-canvas-pro/releases/latest). Place them in `.obsidian/plugins/canvas-lod/` inside your vault. Restart Obsidian and enable the plugin.
 
 **Upgrading from Canvas in Flow?** The plugin ID remains `canvas-lod`. Update the existing plugin to keep boards, shortcuts, and review history. Replace only the three plugin files during manual updates; keep `data.json`.
 
@@ -172,7 +172,7 @@ If something stops working, run **Probe the open canvas** to copy a report with 
 
 ## Releases & development
 
-[Release notes](https://github.com/menomemo/obsidian-canvas-in-flow/releases) · [MIT License](LICENSE)
+[Release notes](https://github.com/asyuzual/obsidian-canvas-pro/releases) · [MIT License](LICENSE)
 
 <details>
 <summary>Build, test, and contribute</summary>
