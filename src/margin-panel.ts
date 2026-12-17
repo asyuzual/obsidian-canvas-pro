@@ -1,8 +1,15 @@
-import {Notice, Scope, type App} from 'obsidian';
+import {Menu, Notice, Scope, type App} from 'obsidian';
 import {label} from './language';
 import {attempt} from './lifecycle';
+import {installMarginMarkers} from './margin-markers';
+import type {MarginAnchor} from './margin-anchor';
 import {marginLive, type MarginDraft} from './margin-live';
-import {getMarginNotes, saveMarginNote, type MarginNote} from './margin-notes';
+import {getMarginNotes, marginWriter, type MarginNote} from './margin-notes';
+import {commentRail, type CommentFilter} from './comment-rail';
+import {watchHighlightJoins} from './highlight-joins';
+import {onCanvasImport} from './canvas-import';
+import {installCodePreview} from './code-preview';
+import {cardPreview} from './native-zoom';
 import {iconButton} from './tool-button';
 import type {TextBoard, Source} from './text-selection';
 
@@ -12,13 +19,14 @@ function openDraft(
   source: Source,
   text: string,
   locked: boolean,
+  changed: () => void,
 ): MarginDraft {
-  const name = label('边注内容', 'Margin note text');
+  const name = label('评论内容', 'Comment text');
   const container = panel.createDiv({cls: 'canvas-lod-margin-editor'});
   const live =
     app &&
     attempt('margin live preview', () =>
-      marginLive(app, source.child, container, text, locked, name),
+      marginLive(app, source.child, container, text, locked, name, changed),
     );
   if (live) return live;
   // A different host version or an unloaded card must not prevent edits.
@@ -35,120 +43,276 @@ function openDraft(
   };
 }
 
-/** Keep comments local to the card. Even a file card stores its margin
- * notes on the canvas, never inside the linked Markdown file. */
+/** The serialized canvasLodMarginNotes key stays unchanged for old files.
+ * Keep a small index of annotated cards, including offscreen cards. */
 export function installMarginPanel(board: TextBoard, app?: App) {
   const host = board.wrapperEl;
   const doc = host.ownerDocument;
-  const markers = new WeakMap<HTMLElement, HTMLElement>();
-  let close: (() => void) | undefined;
-
+  const win = doc.defaultView!;
+  const annotated = new Set<string>();
+  const markers = installMarginMarkers(board, pick);
+  let rail: ReturnType<typeof commentRail> | undefined;
+  let file: unknown;
+  let revealFrame = 0;
+  let active:
+    | {
+        source: Source;
+        id: string;
+        close(force?: boolean): boolean;
+        sync(): void;
+      }
+    | undefined;
+  function sidebar() {
+    if (!rail) {
+      file = board.view?.file;
+      rail = commentRail(board, dismiss);
+    }
+    return rail;
+  }
+  function dismiss(force = false) {
+    if (active && !active.close(force)) return false;
+    rail?.destroy();
+    rail = undefined;
+    return true;
+  }
   function mark(id: string, stored: unknown) {
-    const source = board.nodes.get(id);
-    if (!source?.nodeEl) return;
-    const old = markers.get(source.nodeEl);
-    const show = Array.isArray(stored) && stored.length;
-    if (show && old?.parentElement === source.nodeEl) return;
-    old?.remove();
-    if (old) markers.delete(source.nodeEl);
-    if (!show) return;
-    const el = iconButton(
-      source.nodeEl,
-      'message-square-text',
-      label('查看边注', 'View margin notes'),
-      () => {
-        if (source.isEditing || board.nodes.get(id) !== source) return;
-        const notes = getMarginNotes(source);
-        if (notes.length) open(source, notes, 0);
+    if (Array.isArray(stored) && stored.length) annotated.add(id);
+    else annotated.delete(id);
+    markers.mark(id, stored);
+  }
+  function list(filter?: CommentFilter) {
+    if (active && !active.close()) return;
+    const view = sidebar();
+    if (!filter) {
+      for (const id of annotated)
+        if (!board.nodes.has(id)) annotated.delete(id);
+    }
+    view.list(
+      filter ? [filter.source.id] : annotated,
+      filter,
+      () => list(),
+      (source, note) => {
+        if (board.nodes.get(source.id) !== source) return list();
+        const latest = getMarginNotes(source).find(n => n.id === note.id);
+        if (!latest) return list();
+        if (source.isEditing) board.deselectAll();
+        open(source, latest);
+        reveal(source, latest.id);
       },
     );
-    el.classList.add('canvas-lod-margin-marker');
-    markers.set(source.nodeEl, el);
+  }
+  function pick(source: Source, ids: string[]) {
+    if (source.isEditing || board.nodes.get(source.id) !== source) return;
+    if (ids.length !== 1) return list({source, ids});
+    const id = ids[0];
+    if (active?.source === source && active.id === id) {
+      dismiss();
+      return;
+    }
+    if (active && !active.close()) return;
+    const note = getMarginNotes(source).find(n => n.id === id);
+    if (note) open(source, note);
+  }
+  // Recenter only on explicit navigation. There is no listener tracking
+  // the camera, the card or its scroll position on behalf of the sidebar.
+  function reveal(source: Source, id: string) {
+    const box = source.getBBox?.();
+    if (box) attempt('show comment', () => board.panIntoView?.(box));
+    let attempts = 0;
+    const locate = () => {
+      if (active?.source !== source || active.id !== id) return;
+      const line = markers.location(source, id);
+      const preview = cardPreview(source.nodeEl);
+      if (!line || !preview || !preview.offsetHeight) {
+        if (++attempts < 12) revealFrame = win.requestAnimationFrame(locate);
+        return;
+      }
+      const target = line.getBoundingClientRect();
+      const viewport = preview.getBoundingClientRect();
+      if (
+        viewport.height &&
+        (target.bottom > viewport.bottom || target.top < viewport.top)
+      )
+        preview.scrollTop +=
+          ((target.top - viewport.top - viewport.height / 3) *
+            preview.offsetHeight) /
+          viewport.height;
+    };
+    win.cancelAnimationFrame(revealFrame);
+    revealFrame = win.requestAnimationFrame(locate);
   }
 
-  function open(
-    source: Source,
-    notes: MarginNote[],
-    index: number,
-    fresh = false,
-  ) {
-    // A failed click-away save leaves the previous draft open.
-    if (close || !notes[index]) return;
-    const file = board.view?.file;
-    const note = notes[index];
-    const panel = host.createDiv({
-      cls: 'canvas-lod-margin-panel',
-      attr: {role: 'dialog', 'aria-label': label('边注', 'Margin note')},
-    });
-    const events = new doc.defaultView!.AbortController();
-    let resize: ResizeObserver | undefined;
-    close = () => {
-      events.abort();
-      resize?.disconnect();
-      panel.remove();
-      close = undefined;
-    };
-    const finish = () => {
-      close?.();
-      host.focus({preventScroll: true});
-    };
-    const head = panel.createDiv({cls: 'canvas-lod-margin-head'});
-    const quote = head.createDiv({
+  function open(source: Source, note: MarginNote, fresh = false, focus = true) {
+    if (active && !active.close()) return;
+    const wasClosed = !rail;
+    const view = sidebar();
+    view.detail(() => list());
+    const locked = board.readonly;
+    const writer = marginWriter(
+      board,
+      source.id,
+      note,
+      fresh,
+      () => file === board.view?.file && board.nodes.get(source.id) === source,
+    );
+    const panel = view.body.createDiv({cls: 'canvas-lod-margin-panel'});
+    const events = new win.AbortController();
+    const {signal} = events;
+    const origin = panel.createEl('button', {
       cls: 'canvas-lod-margin-quote',
       text: note.quote,
+      attr: {type: 'button', 'aria-label': label('定位原文', 'Show passage')},
     });
-    const more = iconButton(
-      head,
-      'chevron-down',
-      label('展开或收起引文', 'Expand or collapse quote'),
-      () => {
-        const expanded = quote.classList.toggle('is-expanded');
-        more.setAttribute('aria-expanded', String(expanded));
-      },
-    );
-    more.setAttribute('aria-expanded', 'false');
-    more.hidden = true;
-    const input = openDraft(app, panel, source, note.text, board.readonly);
-    events.signal.addEventListener('abort', () => {
-      attempt('close margin editor', input.destroy);
-    });
-    const actions = panel.createDiv({cls: 'canvas-lod-margin-actions'});
-    const save = (remove = false) => {
-      const text = remove ? '' : attempt('read margin draft', input.read);
-      if (!remove && (text === note.text || text?.trim() === '')) return true;
-      if (
-        typeof text !== 'string' ||
-        file !== board.view?.file ||
-        board.nodes.get(source.id) !== source ||
-        !saveMarginNote(
-          board,
-          source.id,
-          {...note, text},
-          fresh ? undefined : note,
-        )
-      ) {
-        new Notice(
-          label(
-            '边注未保存，内容可能已变更或画布已锁定。关闭前请复制草稿。',
-            'The note may have changed or the canvas may be locked. Copy your draft before closing.',
-          ),
+    origin.addEventListener('click', () => reveal(source, note.id));
+
+    let timer = 0;
+    let composing = false;
+    const previousFocus = doc.activeElement;
+    const input = openDraft(app, panel, source, note.text, locked, changed);
+    // Obsidian focuses a newly mounted Live Preview editor. Background
+    // refreshes (unlock, undo or sync) must leave keyboard focus in place.
+    if (!focus && panel.contains(doc.activeElement)) {
+      const target =
+        previousFocus?.instanceOf(win.HTMLElement) && previousFocus !== doc.body
+          ? previousFocus
+          : host;
+      target.focus({preventScroll: true});
+    }
+    const joins = attempt('highlight joins', () => watchHighlightJoins(panel));
+    if (joins) signal.addEventListener('abort', joins);
+    if (locked) {
+      const stop = attempt('comment code', () => installCodePreview(panel));
+      if (stop) signal.addEventListener('abort', stop);
+    }
+    const more = locked
+      ? undefined
+      : iconButton(
+          view.actions,
+          'ellipsis',
+          label('评论选项', 'Comment options'),
+          () => {
+            if (!more || !writer.exists || signal.aborted) return;
+            const menu = new Menu();
+            menu.addItem(item =>
+              item
+                .setTitle(label('删除评论', 'Delete comment'))
+                .setIcon('trash-2')
+                .onClick(() => {
+                  if (signal.aborted) return;
+                  if (!writer.remove()) return void failed();
+                  dispose();
+                  list();
+                }),
+            );
+            const rect = more.getBoundingClientRect();
+            menu.showAtPosition({x: rect.left, y: rect.bottom});
+          },
         );
-        return false;
-      }
-      mark(source.id, getMarginNotes(source));
+    if (more) more.hidden = fresh;
+    const warning = panel.createDiv({
+      cls: 'canvas-lod-margin-warning',
+      attr: {role: 'alert'},
+    });
+    warning.hidden = true;
+    const failure = label(
+      '评论未保存。画布可能已锁定或评论已变更，请先复制草稿。',
+      'Could not save. The canvas may be locked or the comment has changed. Copy your draft first.',
+    );
+    warning.createSpan({text: failure});
+    warning
+      .createEl('button', {text: label('放弃更改', 'Discard changes')})
+      .addEventListener('click', finish);
+
+    function failed() {
+      warning.hidden = false;
+      return false;
+    }
+    function save() {
+      win.clearTimeout(timer);
+      const text = attempt('read margin draft', () => input.read());
+      if (typeof text !== 'string' || !writer.save(text)) return failed();
+      warning.hidden = true;
+      if (more) more.hidden = !writer.exists;
       return true;
-    };
+    }
+    function changed() {
+      if (signal.aborted || composing || locked) return;
+      win.clearTimeout(timer);
+      timer = win.setTimeout(save, 500);
+    }
+    function dispose() {
+      events.abort();
+      win.clearTimeout(timer);
+      win.cancelAnimationFrame(revealFrame);
+      host.classList.remove('canvas-lod-comment-editing');
+      more?.remove();
+      attempt('close margin editor', () => input.destroy());
+      panel.remove();
+      active = undefined;
+      markers.select();
+      mark(source.id, getMarginNotes(board.nodes.get(source.id)));
+    }
+    // Discard is available only after an explicit conflict warning.
+    function finish() {
+      dispose();
+      dismiss();
+      host.focus({preventScroll: true});
+    }
+    function close(force = false) {
+      if (!save()) {
+        if (!force) {
+          input.focus();
+          return false;
+        }
+        const draft = attempt('read margin draft', () => input.read());
+        new Notice(failure + (draft ? '\n\n' + draft : ''), 0);
+      }
+      dispose();
+      return true;
+    }
     const accept = () => {
-      if (save()) finish();
+      if (dismiss()) host.focus({preventScroll: true});
     };
+    panel.addEventListener('input', changed, true);
+    panel.addEventListener(
+      'compositionstart',
+      () => {
+        composing = true;
+        win.clearTimeout(timer);
+        panel.classList.add('canvas-lod-composing');
+      },
+      true,
+    );
+    const resume = () => {
+      composing = false;
+      panel.classList.remove('canvas-lod-composing');
+      changed();
+    };
+    panel.addEventListener('compositionend', resume, true);
+    panel.addEventListener('focusin', () =>
+      host.classList.add('canvas-lod-comment-editing'),
+    );
+    panel.addEventListener('focusout', () => {
+      host.classList.remove('canvas-lod-comment-editing');
+      if (signal.aborted) return;
+      resume();
+      save();
+    });
+    win.addEventListener(
+      'blur',
+      () => {
+        if (!composing) save();
+      },
+      {signal},
+    );
     // Obsidian can intercept Mod+Enter before the event reaches the editor.
-    // Limit our binding to this dialog and release it even on plugin unload.
+    // Limit our binding to this editor and release it even on plugin unload.
     if (app?.keymap && Scope) {
       const scope = new Scope(app.scope);
       let active = false;
       scope.register(['Mod'], 'Enter', e => {
         if (!panel.contains(e.target as Node)) return;
-        if (!e.isComposing) accept();
+        if (!e.isComposing && !composing) accept();
         return false;
       });
       const pop = () => {
@@ -164,55 +328,6 @@ export function installMarginPanel(board: TextBoard, app?: App) {
       events.signal.addEventListener('abort', pop);
       if (panel.contains(doc.activeElement)) push();
     }
-    if (!fresh && notes.length > 1) {
-      function move(delta: number) {
-        if (!save()) return;
-        const latest = getMarginNotes(source);
-        const at = latest.findIndex(n => n.id === note.id);
-        close?.();
-        if (!latest.length) return;
-        open(
-          source,
-          latest,
-          at < 0 ? 0 : (at + delta + latest.length) % latest.length,
-        );
-      }
-      iconButton(
-        actions,
-        'chevron-left',
-        label('上一条', 'Previous note'),
-        () => move(-1),
-      );
-      iconButton(actions, 'chevron-right', label('下一条', 'Next note'), () =>
-        move(1),
-      );
-      actions.createSpan({
-        cls: 'canvas-lod-margin-count',
-        text: index + 1 + ' / ' + notes.length,
-      });
-    }
-    if (!fresh && !board.readonly)
-      iconButton(
-        actions,
-        'trash-2',
-        label('删除边注', 'Delete margin note'),
-        () => {
-          if (save(true)) finish();
-        },
-      ).dataset.cifMargin = 'delete';
-    iconButton(
-      actions,
-      'x',
-      label('关闭 (Esc)', 'Close (Esc)'),
-      finish,
-    ).dataset.cifMargin = 'cancel';
-    if (!board.readonly)
-      iconButton(
-        actions,
-        'check',
-        label('保存边注', 'Save margin note'),
-        accept,
-      ).dataset.cifMargin = 'save';
     for (const type of [
       'pointerdown',
       'mousedown',
@@ -232,79 +347,113 @@ export function installMarginPanel(board: TextBoard, app?: App) {
     panel.addEventListener(
       'keydown',
       e => {
-        if (e.isComposing || e.defaultPrevented) return;
-        const cancel = e.key === 'Escape';
-        if (!cancel && !(e.key === 'Enter' && (e.metaKey || e.ctrlKey))) return;
+        if (composing || e.isComposing || e.defaultPrevented) return;
+        const escape = e.key === 'Escape';
+        if (!escape && !(e.key === 'Enter' && (e.metaKey || e.ctrlKey))) return;
         if (
-          cancel &&
+          escape &&
           doc.querySelector('.suggestion-container:not(.is-hidden)')
         )
           return;
         e.preventDefault();
         e.stopPropagation();
-        if (cancel) finish();
-        else accept();
+        accept();
       },
       true,
     );
-    doc.addEventListener(
-      'pointerdown',
-      e => {
-        if (panel.contains(e.target as Node)) return;
-        // Native link suggestions and context menus live outside the editor.
+
+    active = {
+      source,
+      id: note.id,
+      close,
+      sync() {
+        const latest = writer.latest;
+        const current = board.nodes.get(source.id);
+        const stored =
+          current && getMarginNotes(current).find(n => n.id === note.id);
         if (
-          e.target instanceof doc.defaultView!.Element &&
-          e.target.closest('.suggestion-container, .menu')
+          current === source &&
+          board.readonly === locked &&
+          (!latest ||
+            (latest.text === stored?.text && latest.quote === stored.quote))
         )
           return;
-        if (save()) return close?.();
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        input.focus();
+        // A local undo, lock or external edit can change the note under
+        // this editor. Never replace an unsaved draft on that path.
+        if (composing || !save()) return;
+        const focused = panel.contains(doc.activeElement);
+        const next = writer.latest !== latest ? writer.latest : stored;
+        dispose();
+        if (current && (next || !latest))
+          open(current, next ?? note, !next, focused);
+        else list();
       },
-      {capture: true, signal: events.signal},
-    );
-    function place() {
-      if (!quote.classList.contains('is-expanded'))
-        more.hidden = quote.scrollHeight <= quote.clientHeight + 1;
-      const anchor = source.nodeEl.getBoundingClientRect();
-      const bounds = host.getBoundingClientRect();
-      const right = anchor.right - bounds.left + 12;
-      const left = anchor.left - bounds.left - panel.offsetWidth - 12;
-      const x =
-        right + panel.offsetWidth < bounds.width - 6
-          ? right
-          : left >= 6
-            ? left
-            : bounds.width - panel.offsetWidth - 8;
-      const y = Math.max(
-        8,
-        Math.min(
-          anchor.top - bounds.top,
-          bounds.height - panel.offsetHeight - 8,
-        ),
-      );
-      panel.style.left = Math.round(x) + 'px';
-      panel.style.top = Math.round(y) + 'px';
+    };
+    markers.select({source, note});
+    if (focus) input.focus();
+    if (panel.contains(doc.activeElement))
+      host.classList.add('canvas-lod-comment-editing');
+    if (wasClosed) {
+      // A new column can move an edge word outside the reduced viewport.
+      // Only bring it back once, and leave later camera movement alone.
+      revealFrame = win.requestAnimationFrame(() => {
+        revealFrame = win.requestAnimationFrame(() => {
+          if (signal.aborted) return;
+          const rect = markers
+            .location(source, note.id)
+            ?.getBoundingClientRect();
+          const bounds = host.getBoundingClientRect();
+          if (
+            rect &&
+            (rect.right < bounds.left ||
+              rect.left > bounds.right ||
+              rect.bottom < bounds.top ||
+              rect.top > bounds.bottom)
+          )
+            reveal(source, note.id);
+        });
+      });
     }
-    place();
-    const Observer = doc.defaultView!.ResizeObserver;
-    if (Observer) {
-      resize = new Observer(place);
-      resize.observe(host);
-      resize.observe(panel);
-    }
-    input.focus();
   }
+  const sync = () => {
+    if (!rail) return;
+    if (board.view?.file !== file) {
+      dismiss(true);
+      return;
+    }
+    active?.sync();
+  };
+  const imports = onCanvasImport(board, () => {
+    if (!rail) return;
+    queueMicrotask(() => {
+      if (rail && !active && board.view?.file === file) list();
+      else sync();
+    });
+  });
+  let locked = board.readonly;
+  const mode = new win.MutationObserver(() => {
+    if (board.readonly === locked) return;
+    locked = board.readonly;
+    sync();
+  });
+  mode.observe(host, {attributes: true, attributeFilter: ['class']});
   return {
     mark,
-    create(source: Source, quote: string) {
-      open(source, [{id: crypto.randomUUID(), quote, text: ''}], 0, true);
+    sync,
+    toggle: () => {
+      if (rail) dismiss();
+      else list();
+    },
+    create(source: Source, quote: string, anchor?: MarginAnchor) {
+      const note: MarginNote = {id: crypto.randomUUID(), quote, text: ''};
+      if (anchor) note.marginAnchor = anchor;
+      open(source, note, true);
     },
     destroy() {
-      close?.();
-      for (const {nodeEl} of board.nodes.values())
-        markers.get(nodeEl)?.remove();
+      mode.disconnect();
+      imports();
+      dismiss(true);
+      markers.destroy();
     },
   };
 }

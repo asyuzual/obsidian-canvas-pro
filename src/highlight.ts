@@ -20,7 +20,7 @@ function inlineMarkers(line: string, start: number, end: number) {
   let ticks = 0;
   let opening = 0;
   for (const m of line.matchAll(/`+|={2,}/g)) {
-    const at = m.index!;
+    const at = m.index;
     const value = m[0];
     if (!ticks && escaped(line, at)) continue;
     if (value[0] === '`') {
@@ -125,8 +125,7 @@ export function highlightChange(
   return {start, end, text: left + '==' + trimmed + '==' + right};
 }
 
-// Obsidian supplies the language extension at runtime. Load it only for
-// explicit highlight actions, so an older host cannot disable other tools.
+// Obsidian's parser adds a token property that upstream CodeMirror omits.
 interface MarkdownLanguage {
   tokenClassNodeProp: unknown;
   ensureSyntaxTree(
@@ -137,14 +136,24 @@ interface MarkdownLanguage {
     iterate(options: {
       from: number;
       to: number;
-      enter(node: {
-        from: number;
-        to: number;
-        type: {prop(key: unknown): string | undefined};
-      }): void;
+      enter(
+        this: void,
+        node: {
+          from: number;
+          to: number;
+          type: {prop(key: unknown): string | undefined};
+        },
+      ): void;
     }): void;
   } | null;
 }
+let hostLanguage: MarkdownLanguage | undefined;
+export function setHighlightLanguage(
+  language: typeof import('@codemirror/language'),
+) {
+  if ('tokenClassNodeProp' in language) hostLanguage = language;
+}
+
 function markdownSyntax(
   state: unknown,
   language: (() => MarkdownLanguage) | undefined,
@@ -155,9 +164,8 @@ function markdownSyntax(
 ) {
   if (!state) return;
   try {
-    const lang = language
-      ? language()
-      : (require('@codemirror/language') as MarkdownLanguage);
+    const lang = language ? language() : hostLanguage;
+    if (!lang) return;
     const tree = lang.ensureSyntaxTree(state, lineEnd, 20);
     if (!tree || !lang.tokenClassNodeProp) return;
     const syntax: HighlightSyntax = {

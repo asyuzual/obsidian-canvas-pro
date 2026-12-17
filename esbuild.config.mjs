@@ -64,6 +64,9 @@ if (mode === 'test') {
     banner: {js: `/*! ts-fsrs\n${license} */`},
     format: 'cjs',
     target: 'es2020',
+    // Obsidian loads its external editor modules through the plugin's
+    // CommonJS loader. Keep dynamic imports lazy and use that same loader.
+    supported: {'dynamic-import': false},
     logLevel: 'info',
     sourcemap: prod ? false : 'inline',
     treeShaking: true,

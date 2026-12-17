@@ -756,7 +756,7 @@ void test('mandatory hooks roll back, optional hooks can be absent, unload prese
         inherited[key] = external;
         store.destroy();
         store.destroy();
-        assert.equal(inherited[key], external);
+        assert.ok(inherited[key] === external);
         assert.equal(
           Object.prototype.hasOwnProperty.call(
             inherited,

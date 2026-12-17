@@ -31,6 +31,15 @@ function snapshot(view: DrawingView) {
 
 type DrawingVault = Pick<Vault, 'getAbstractFileByPath' | 'create'>;
 
+function saveError(reason: unknown): Error {
+  if (reason instanceof Error) return reason;
+  return new Error(
+    typeof reason === 'string'
+      ? reason
+      : label('绘图未能保存。', 'Could not save the drawing.'),
+  );
+}
+
 function requireOriginal(vault: DrawingVault, file: TFile) {
   if (vault.getAbstractFileByPath(file.path) !== file)
     throw new Error(
@@ -101,7 +110,7 @@ export function drawingCloser(
     pending ??= new Promise<string | undefined>((resolve, reject) => {
       function fail(error: unknown) {
         pending = undefined;
-        reject(error);
+        reject(saveError(error));
       }
       function complete(path?: string) {
         frozen = null;
@@ -109,7 +118,7 @@ export function drawingCloser(
           detach();
           resolve(path);
         } catch (error) {
-          reject(error);
+          reject(saveError(error));
         }
       }
       function fallback(error?: unknown) {

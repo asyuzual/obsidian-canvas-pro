@@ -7,7 +7,7 @@ import {Cleanup} from './lifecycle';
 void test('a stalled host gets only the time remaining after creation', async t => {
   t.mock.timers.enable({apis: ['Date', 'setTimeout']});
   const panel = new Cleanup();
-  const load = new DrawingLoad(panel);
+  const load = new DrawingLoad(panel, {setTimeout, clearTimeout});
   t.mock.timers.tick(17500);
   assert.equal(await load.wait(Promise.resolve('file')), 'file');
   let resume!: () => void;
@@ -27,7 +27,7 @@ void test('a stalled host gets only the time remaining after creation', async t 
 
 void test('unloading immediately interrupts a host that never resolves', async () => {
   const panel = new Cleanup();
-  const load = new DrawingLoad(panel);
+  const load = new DrawingLoad(panel, {setTimeout, clearTimeout});
   const pending = load.wait(new Promise(() => {}));
   panel.dispose();
   await assert.rejects(pending);
@@ -53,7 +53,7 @@ function target(markdown = false) {
 
 void test('a text card must still match the original after the editor loads', () => {
   const {check, source, data, node, canvas, files} = target();
-  assert.throws(() => check({...source} as TFile));
+  assert.throws(() => check({...source}));
   node.isEditing = true;
   assert.throws(() => check(source));
   node.isEditing = false;
@@ -84,7 +84,7 @@ void test('in-place note revisions, renames, subpaths and replacements abort ins
   files.set(note.path, note);
   assert.throws(() => check(source));
   note.path = 'note.md';
-  files.set(note.path, {...note} as TFile);
+  files.set(note.path, {...note});
   assert.throws(() => check(source));
 });
 
@@ -102,7 +102,5 @@ void test('only a loaded editor for the same file with a save API can accept a l
   assert.throws(() =>
     checkDrawingAPI({...legacy, excalidrawAPI: undefined}, file),
   );
-  assert.throws(() =>
-    checkDrawingAPI({...legacy, file: {...file} as TFile}, file),
-  );
+  assert.throws(() => checkDrawingAPI({...legacy, file: {...file}}, file));
 });

@@ -22,6 +22,7 @@ export class CardInkText {
     private readonly group: SVGGElement,
     private readonly changed: () => void,
     private readonly scrolled: (x: number, y: number) => void,
+    private readonly previewOnly = false,
   ) {
     const win = node.ownerDocument.defaultView!;
     this.win = win;
@@ -31,7 +32,9 @@ export class CardInkText {
           records.some(
             r =>
               !this.group.ownerSVGElement?.contains(r.target) &&
-              !(r.target as Element).closest?.('.canvas-lod-ink-overflow'),
+              !(r.target as Element).closest?.(
+                '.canvas-lod-ink-overflow, .canvas-lod-ink-card, .canvas-lod-margin-marks',
+              ),
           )
         )
           this.schedule();
@@ -55,6 +58,9 @@ export class CardInkText {
         this.resize = new win.ResizeObserver(() => this.schedule());
         this.cleanup.add(() => this.resize?.disconnect());
         this.resize.observe(node);
+        // Obsidian can install the plugin stylesheet after mounting its SVG.
+        // The card may keep its size while the overlay gains its final bounds.
+        if (group.ownerSVGElement) this.resize.observe(group.ownerSVGElement);
       }
       const listeners = new win.AbortController();
       this.cleanup.add(() => listeners.abort());
@@ -103,11 +109,12 @@ export class CardInkText {
 
   private sync() {
     const editing = this.node.classList.contains('is-editing');
-    this.frame = editing
-      ? this.node.querySelector<HTMLIFrameElement>(
-          ':scope > .canvas-node-container > .canvas-node-content.markdown-embed > .markdown-embed-content > iframe.embed-iframe.is-controlled',
-        )
-      : null;
+    this.frame =
+      editing && !this.previewOnly
+        ? this.node.querySelector<HTMLIFrameElement>(
+            ':scope > .canvas-node-container > .canvas-node-content.markdown-embed > .markdown-embed-content > iframe.embed-iframe.is-controlled',
+          )
+        : null;
     const doc = this.frame?.contentDocument ?? null;
     if (this.doc !== doc) {
       this.detachEditor();

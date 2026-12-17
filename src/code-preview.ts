@@ -27,10 +27,10 @@ function paint(code: HTMLElement) {
   let at = 0;
   for (const token of tokens) {
     if (at < token.from) body.append(text.slice(at, token.from));
-    const part = doc.createElement('span');
-    part.className = 'canvas-lod-code-' + token.kind;
-    part.textContent = text.slice(token.from, token.to);
-    body.append(part);
+    body.createSpan({
+      cls: 'canvas-lod-code-' + token.kind,
+      text: text.slice(token.from, token.to),
+    });
     at = token.to;
   }
   body.append(text.slice(at));

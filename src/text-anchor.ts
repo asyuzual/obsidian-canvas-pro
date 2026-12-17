@@ -22,7 +22,7 @@ function tuple(
   valid: (n: number) => boolean,
 ): value is number[] {
   if (!Array.isArray(value) || value.length !== length) return false;
-  for (const n of value) if (!valid(n)) return false;
+  for (const n of value) if (typeof n !== 'number' || !valid(n)) return false;
   return true;
 }
 
@@ -385,7 +385,7 @@ const skipText =
  * are measured in the owning document and converted to card-content units. */
 export class CardTextLayout {
   private readonly runs: Run[] = [];
-  private readonly text: string;
+  readonly text: string;
   private readonly range: Range;
 
   constructor(
@@ -458,7 +458,7 @@ export class CardTextLayout {
     return found;
   }
 
-  private lines(start: number, end: number): Box[] {
+  lines(start: number, end: number): Box[] {
     const boxes: Box[] = [];
     // Runs partition the normalized text. Seek the first overlapping run
     // once per stroke rather than revisiting every preceding paragraph.

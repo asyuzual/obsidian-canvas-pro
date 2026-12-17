@@ -154,14 +154,26 @@ function desktopCopy(doc: Document) {
   return contents?.copy?.bind(contents);
 }
 
-function browserCopy(c: SelectableCanvas, doc: Document) {
-  return supported(
-    () =>
+// Canvas paste requires an exact "obsidian/canvas" clipboard format. The
+// async Clipboard API prefixes custom formats with "web ", so retain the
+// optional native copy event as a fallback for hosts without Electron.
+interface CopyTarget extends EventTarget {
+  execCommand?(command: 'copy'): boolean;
+}
+
+function browserCopy(c: SelectableCanvas, doc: CopyTarget) {
+  try {
+    if (
       typeof c.getSelectionData === 'function' &&
       typeof doc.execCommand === 'function' &&
       typeof doc.addEventListener === 'function' &&
-      typeof doc.removeEventListener === 'function',
-  );
+      typeof doc.removeEventListener === 'function'
+    )
+      return doc.execCommand.bind(doc, 'copy');
+  } catch {
+    // Browser access can be restricted even on desktop.
+  }
+  return;
 }
 
 export function supportsCardCopy(value: unknown): value is SelectableCanvas {
@@ -170,7 +182,7 @@ export function supportsCardCopy(value: unknown): value is SelectableCanvas {
     const {wrapperEl: host} = value;
     return (
       typeof host.focus === 'function' &&
-      (browserCopy(value, host.ownerDocument) ||
+      (!!browserCopy(value, host.ownerDocument) ||
         !!desktopCopy(host.ownerDocument))
     );
   });
@@ -205,7 +217,8 @@ export function copyCards(c: unknown): boolean {
   }
 
   // Scope the listener to this command so it cannot intercept later text.
-  if (!browserCopy(c, doc)) return false;
+  const copy = browserCopy(c, doc);
+  if (!copy) return false;
   const data = snapshot(c, cards);
   if (!data) return false;
   const payload = JSON.stringify(data);
@@ -218,7 +231,7 @@ export function copyCards(c: unknown): boolean {
   };
   doc.addEventListener('copy', write, {capture: true, once: true});
   try {
-    return doc.execCommand('copy') && copied;
+    return copy() && copied;
   } finally {
     doc.removeEventListener('copy', write, true);
   }

@@ -3,6 +3,7 @@ import {Menu, Notice, Plugin, apiVersion, getLanguage} from 'obsidian';
 import type {Command, View} from 'obsidian';
 import {cardCaret} from './card-caret';
 import {codeEditor} from './code-editor';
+import {setHighlightLanguage} from './highlight';
 import {registerCardActions} from './card-menu';
 import {canvasOf, CanvasSession, getHost} from './canvas-session';
 import {supportsCardCopy, supportsCardDuplicate} from './card-actions';
@@ -28,9 +29,10 @@ let cachedBaseFontPx: number | undefined;
  */
 function baseFontPx(): number {
   if (cachedBaseFontPx === undefined) {
-    const probe = document.body.createDiv({cls: 'canvas-lod-font-probe'});
+    const probe = activeDocument.body.createDiv({cls: 'canvas-lod-font-probe'});
     try {
-      cachedBaseFontPx = parseFloat(getComputedStyle(probe).fontSize) || 16;
+      cachedBaseFontPx =
+        parseFloat(probe.win.getComputedStyle(probe).fontSize) || 16;
     } finally {
       probe.remove();
     }
@@ -92,8 +94,7 @@ export default class CanvasLodPlugin extends Plugin {
 
   private currentView() {
     const workspace = this.app.workspace;
-    const view = (workspace.getMostRecentLeaf?.() ?? workspace.activeLeaf)
-      ?.view;
+    const view = workspace.getMostRecentLeaf()?.view;
     return view?.getViewType() === 'canvas' ? view : undefined;
   }
 
@@ -117,15 +118,35 @@ export default class CanvasLodPlugin extends Plugin {
     attempt(id, () => this.addCommand(command));
   }
 
+  // A missing language parser must not disable the caret or the rest of
+  // Canvas. Resolve each host module independently of the plugin entry point.
+  private async loadEditorExtensions() {
+    const [view, state, language] = await Promise.allSettled([
+      import('@codemirror/view'),
+      import('@codemirror/state'),
+      import('@codemirror/language'),
+    ]);
+    if (this.stopped) return;
+    if (language.status === 'fulfilled')
+      attempt('highlight parser', () => setHighlightLanguage(language.value));
+    if (view.status !== 'fulfilled') return;
+    attempt('card caret', () =>
+      this.registerEditorExtension(cardCaret(view.value)),
+    );
+    if (state.status === 'fulfilled' && language.status === 'fulfilled')
+      attempt('code block editor', () =>
+        this.registerEditorExtension(
+          codeEditor(view.value, state.value, language.value),
+        ),
+      );
+  }
+
   onload() {
     this.stopped = false;
     if (BILINGUAL_RELEASE)
       setReleaseLanguage(attempt('language', () => getLanguage()) ?? 'en');
     void this.memory.load();
-    attempt('card caret', () => this.registerEditorExtension(cardCaret()));
-    attempt('code block editor', () =>
-      this.registerEditorExtension(codeEditor()),
-    );
+    void this.loadEditorExtensions();
     this.directions = attempt('line direction menu', () =>
       installDirectionMenus(Menu.prototype, () => {
         new Notice(
@@ -162,7 +183,7 @@ export default class CanvasLodPlugin extends Plugin {
           action(
             zen.active ? label('退出 Zen', 'Exit Zen') : 'Zen',
             'focus',
-            zen.toggle,
+            () => zen.toggle(),
           );
         if (recall)
           action(
@@ -186,9 +207,14 @@ export default class CanvasLodPlugin extends Plugin {
         const zen = this.sessions.get(view)?.zen;
         const board = canvasOf(view) as {selection?: {size: number}};
         return zen && (zen.active || board?.selection?.size)
-          ? zen.toggle
+          ? () => zen.toggle()
           : undefined;
       },
+    );
+    this.registerCanvasCommand(
+      'toggle-comments',
+      label('显示或收起评论', 'Toggle comments'),
+      view => this.sessions.get(view)?.comments?.toggle,
     );
     this.registerCanvasCommand(
       'active-recall',
@@ -302,6 +328,7 @@ export default class CanvasLodPlugin extends Plugin {
         const session = this.sessions.get(view);
         if (session?.matches(host)) {
           session.retryMissing();
+          session.comments?.sync();
           session.nested?.sync();
           return;
         }
@@ -334,7 +361,6 @@ export default class CanvasLodPlugin extends Plugin {
       return;
     }
     const text = formatProbe(collectProbe(view, this.sessions.get(view)));
-    console.log(`[canvas-lod]\n${text}`);
     try {
       await navigator.clipboard.writeText(text);
     } catch (error) {

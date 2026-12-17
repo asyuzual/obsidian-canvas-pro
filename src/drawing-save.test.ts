@@ -46,6 +46,20 @@ function setup(image = 'image') {
   return {file, scene, view, vault, log, copies, close};
 }
 
+void test('host failures always reject with Errors, including non-Error reasons', async () => {
+  const {view, vault, file, close} = setup();
+  view.saveWithOutcome = async () => {
+    AbortSignal.abort('offline').throwIfAborted();
+    return {status: 'failed'};
+  };
+  await assert.rejects(close(), {name: 'Error', message: 'offline'});
+  view.saveWithOutcome = async () => ({status: 'persisted'});
+  const detach = drawingCloser(view, vault, file, () => {
+    AbortSignal.abort(null).throwIfAborted();
+  });
+  await assert.rejects(detach(), Error);
+});
+
 void test('manual failures and missing snapshots leave the editor open for retry', () =>
   check(
     fc.asyncProperty(
@@ -57,7 +71,7 @@ void test('manual failures and missing snapshots leave the editor open for retry
         await assert.rejects(close());
         delete view.getScene;
         for (const force of attempts) await assert.rejects(close(force));
-        const saves = Array(attempts.length + 1).fill('save');
+        const saves = Array<string>(attempts.length + 1).fill('save');
         assert.deepEqual(log, saves);
         if (legacy) {
           delete view.saveWithOutcome;
@@ -126,7 +140,7 @@ void test('forced joins freeze strokes and images once, even across failed recov
             throw new Error('offline');
           };
         }
-        const create = vault.create;
+        const create = vault.create.bind(vault);
         vault.create = async () => {
           throw new Error('disk full');
         };
@@ -196,7 +210,10 @@ void test('a late save success cannot discard a drawing deleted or replaced duri
         }
         assert.ok(await click);
         assert.deepEqual(log, ['save', 'snapshot', 'copy', 'detach']);
-        assert.deepEqual(JSON.parse(copies[0]).elements, scene.elements);
+        assert.deepEqual(
+          (JSON.parse(copies[0]) as {elements: unknown}).elements,
+          scene.elements,
+        );
       },
     ),
   ));

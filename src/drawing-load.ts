@@ -42,7 +42,10 @@ export class DrawingLoad {
   private interrupt?: () => void;
   cancelled = false;
 
-  constructor(panel: Cleanup) {
+  constructor(
+    panel: Cleanup,
+    private readonly win: Pick<Window, 'setTimeout' | 'clearTimeout'>,
+  ) {
     panel.add(() => {
       this.cancelled = true;
       this.interrupt?.();
@@ -54,20 +57,24 @@ export class DrawingLoad {
   }
 
   async wait<T>(operation: Promise<T>) {
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    let timer: number | undefined;
     try {
       const result = await Promise.race([
         operation,
         new Promise<never>((_, reject) => {
           this.interrupt = () => reject(notReady());
           if (this.cancelled) this.interrupt();
-          else timer = setTimeout(this.interrupt, this.deadline - Date.now());
+          else
+            timer = this.win.setTimeout(
+              this.interrupt,
+              this.deadline - Date.now(),
+            );
         }),
       ]);
       this.check();
       return result;
     } finally {
-      clearTimeout(timer);
+      this.win.clearTimeout(timer);
       this.interrupt = undefined;
     }
   }

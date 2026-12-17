@@ -29,7 +29,7 @@ function fixture(flags: boolean[], text = '') {
       isEditing: false,
       getBBox: () => ({}),
       getData: () => data,
-      setData(next: Data) {
+      setData(this: void, next: Data) {
         data = next;
       },
       hidden: () => classes.has(BORDERLESS),
@@ -68,7 +68,7 @@ function fixture(flags: boolean[], text = '') {
     getContainingNodes: () => cards,
     requestSave: () => calls.push('save'),
     requestPushHistory: {run: () => calls.push('flush')},
-    importData(data: {nodes: Data[]}) {
+    importData(this: void, data: {nodes: Data[]}) {
       for (const entry of data.nodes) nodes.get(entry.id)!.setData(entry);
     },
   };

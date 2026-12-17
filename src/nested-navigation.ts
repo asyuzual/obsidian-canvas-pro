@@ -105,9 +105,10 @@ export class NestedNavigation {
     parents: Visit[],
     file: TFile,
   ) {
-    const bar = wrapper.ownerDocument.createElement('nav');
-    bar.className = 'canvas-lod-crumbs';
-    bar.setAttribute('aria-label', label('画布访问路径', 'Canvas history'));
+    const bar = createEl('nav', {
+      cls: 'canvas-lod-crumbs',
+      attr: {'aria-label': label('画布访问路径', 'Canvas history')},
+    });
     const back = bar.createEl('button', {attr: {type: 'button'}});
     back.title = label('返回上一个画布', 'Back to previous canvas');
     back.setAttribute('aria-label', back.title);

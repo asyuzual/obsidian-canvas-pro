@@ -80,10 +80,10 @@ export class NestedPreview {
     });
     const forward = (event: MouseEvent) => {
       if (event.type === 'pointerdown') pressed = undefined;
-      const handle = event.target;
+      const handle = event.targetNode;
       if (
         !this.badges.size ||
-        !(handle instanceof win.HTMLElement) ||
+        !handle?.instanceOf(win.HTMLElement) ||
         !handle.classList.contains('canvas-node-resizer')
       )
         return;
@@ -323,8 +323,7 @@ export class NestedPreview {
       this.board.nodes.get(card.id) === card &&
       entryFor(card)?.file === path;
     entry.dependencies.dispose();
-    const header = el.ownerDocument.createElement('div');
-    header.className = 'canvas-lod-child-heading';
+    const header = createDiv('canvas-lod-child-heading');
     const broken = (message: string) => {
       if (!current()) return;
       header.replaceChildren();
@@ -335,8 +334,7 @@ export class NestedPreview {
           ?.replace(/\.canvas$/i, ''),
         attr: {title: path},
       });
-      const box = el.ownerDocument.createElement('div');
-      box.className = 'canvas-lod-child-error';
+      const box = createDiv('canvas-lod-child-error');
       box.createSpan({text: message});
       const relink = label('重新关联', 'Relink');
       const remove = label('移除入口', 'Remove entry');
@@ -366,8 +364,7 @@ export class NestedPreview {
     const show = async () => {
       const sources = await this.read(file);
       if (!current()) return;
-      const list = el.ownerDocument.createElement('div');
-      list.className = 'canvas-lod-previews';
+      const list = createDiv('canvas-lod-previews');
       list.addEventListener('wheel', e => {
         if (!e.ctrlKey && !e.metaKey && list.scrollHeight > list.clientHeight)
           e.stopPropagation();

@@ -15,14 +15,26 @@ body > .canvas-lod-font-probe {
    resolved font size there, including with a custom Obsidian text size. */
 html.canvas-lod-sized .markdown-source-view.mod-inside-iframe {
   font-size: var(--canvas-lod-reading-size, calc(var(--font-preferred-size) * 1.125));
+}
+
+/* Margin notes are already at screen scale. Use the default 3px width. */
+html.canvas-lod-sized .markdown-source-view.mod-inside-iframe,
+.canvas-lod-margin-editor .markdown-source-view,
+.canvas-lod-margin-panel > textarea {
   --canvas-lod-caret-on-light: #095bd8;
   --canvas-lod-caret-color: var(--canvas-lod-caret-on-light);
   --caret-color: var(--canvas-lod-caret-color);
 }
 
 html.canvas-lod-sized:not(.canvas-lod-sticky) .theme-dark .markdown-source-view.mod-inside-iframe,
-html.canvas-lod-sized.canvas-lod-borderless .theme-dark .markdown-source-view.mod-inside-iframe {
+html.canvas-lod-sized.canvas-lod-borderless .theme-dark .markdown-source-view.mod-inside-iframe,
+.theme-dark .canvas-lod-margin-editor .markdown-source-view,
+.theme-dark .canvas-lod-margin-panel > textarea {
   --canvas-lod-caret-color: #55e5ff;
+}
+
+.canvas-lod-margin-panel > textarea {
+  caret-color: var(--caret-color);
 }
 
 /* The browser caret stays available during composition. CodeMirror keeps
@@ -32,14 +44,17 @@ html.canvas-lod-sized.canvas-lod-borderless .theme-dark .markdown-source-view.mo
   visibility: hidden;
 }
 
-html.canvas-lod-sized:not(.canvas-lod-composing) .mod-inside-iframe:not(.mod-image-selected) .cm-editor.cm-focused > .cm-scroller:not(.cm-vimMode) > .canvas-lod-caret-layer {
+:is(html.canvas-lod-sized, .canvas-lod-margin-panel):not(.canvas-lod-composing)
+  :is(.mod-inside-iframe, .canvas-lod-margin-editor .markdown-source-view):not(.mod-image-selected)
+  .cm-editor.cm-focused > .cm-scroller:not(.cm-vimMode) > .canvas-lod-caret-layer {
   visibility: visible;
 }
 
 /* Animate the persistent layer once on focus. Moving the insertion point,
    zooming or rebuilding a marker during composition won't restart it. */
 @media (prefers-reduced-motion: no-preference) {
-  html.canvas-lod-sized .mod-inside-iframe .cm-editor.cm-focused > .cm-scroller > .canvas-lod-caret-layer {
+  :is(html.canvas-lod-sized .mod-inside-iframe, .canvas-lod-margin-editor .markdown-source-view)
+    .cm-editor.cm-focused > .cm-scroller > .canvas-lod-caret-layer {
     opacity: .87;
     animation: canvas-lod-caret-settle 180ms ease-out 650ms backwards;
   }
@@ -69,11 +84,11 @@ html.canvas-lod-sized .mod-inside-iframe.is-live-preview .cm-content {
     padding-top: 0;
   }
 
-  > .HyperMD-header + .cm-line:not([class*="HyperMD-"]):not(:has(> br:only-child)) {
+  > .HyperMD-header + .cm-line:not([class*="HyperMD-"], [data-cif-row~="blank"]) {
     padding-top: var(--canvas-lod-p-gap, var(--p-spacing));
   }
 
-  > .cm-line + .cm-line:not([class*="HyperMD-"]):has(> br:only-child):has(+ .cm-line) {
+  > .cm-line + .cm-line:not([class*="HyperMD-"])[data-cif-row~="gap"] {
     line-height: max(1px, var(--canvas-lod-p-gap, var(--p-spacing)));
   }
 
@@ -82,12 +97,12 @@ html.canvas-lod-sized .mod-inside-iframe.is-live-preview .cm-content {
   }
 
   > .HyperMD-list-line,
-  > .cm-line:not([class*="HyperMD-"]):not(:has(> br:only-child)) {
+  > .cm-line:not([class*="HyperMD-"], [data-cif-row~="blank"]) {
     & + .HyperMD-header {
       padding-top: var(--canvas-lod-heading-gap, var(--heading-spacing));
     }
 
-    & + .cm-line:not([class*="HyperMD-"]):has(> br:only-child) + .HyperMD-header {
+    & + .cm-line:not([class*="HyperMD-"])[data-cif-row~="blank"] + .HyperMD-header {
       padding-top: max(0px, calc(var(--canvas-lod-heading-gap, var(--heading-spacing)) - var(--canvas-lod-p-gap, var(--p-spacing))));
     }
   }
@@ -104,7 +119,7 @@ html.canvas-lod-sized .mod-inside-iframe.is-live-preview .cm-content {
 
   > .HyperMD-list-line > .math-block.cm-embed-block,
   > .math-block.cm-embed-block {
-    > mjx-container[display="true"] {
+    > [display="true"] {
       padding: .3em 2px;
       /* Match reading view's line box and baseline inside the editor iframe. */
       &::before { content: "\200B"; }
@@ -119,21 +134,21 @@ html.canvas-lod-sized .mod-inside-iframe.is-live-preview .cm-content {
     --canvas-lod-math-gap: .7em;
 
     /* Delimiters on their own lines start the TeX source with a newline. */
-    &:has(mjx-math[data-latex^="\a "]) {
+    &[data-cif-row~="multiline"] {
       --canvas-lod-math-gap: max(.7em, var(--canvas-lod-p-gap, var(--p-spacing)));
     }
 
-    &:has(+ .cm-line:not([class*="HyperMD-"])):not(:has(+ .cm-line > br:only-child)) {
+    &[data-cif-row~="before-text"] {
       padding-block-end: var(--canvas-lod-math-gap);
     }
   }
 
-  > .cm-line:not([class*="HyperMD-"]):not(:has(> br:only-child)) + .math-block.cm-embed-block {
+  > .cm-line:not([class*="HyperMD-"], [data-cif-row~="blank"]) + .math-block.cm-embed-block {
     padding-block-start: var(--canvas-lod-math-gap);
   }
 
-  > .cm-line:has(> br:only-child):has(+ .math-block.cm-embed-block),
-  > .math-block.cm-embed-block + .cm-line:has(> br:only-child) {
+  > .cm-line[data-cif-row~="before-math"],
+  > .math-block.cm-embed-block + .cm-line[data-cif-row~="blank"] {
     line-height: max(.7em, var(--canvas-lod-p-gap, var(--p-spacing)));
   }
 }
@@ -144,9 +159,8 @@ html.canvas-lod-sized .mod-inside-iframe.is-live-preview .cm-content {
   mark:not([data-highlight]:not([data-highlight=""]), [data-cif-hidden="true"], .obsidian-search-match-highlight, [style*="background"]),
 :is(html.canvas-lod-sized .mod-inside-iframe, .canvas-lod-margin-editor)
   :is(.cm-highlight, .cm-formatting-highlight):not([class*="cm-highlight-"], .obsidian-search-match-highlight, [style*="background"]) {
+  /* A wrapped passage is one continuous mark, rounded at its two ends. */
   border-radius: .2em;
-  -webkit-box-decoration-break: clone;
-  box-decoration-break: clone;
 
   /* Extend only the paint, so even a full line keeps the same wrap points
      and caret coordinates. Follow the theme on light paper and in notes. */
@@ -177,17 +191,14 @@ html.canvas-lod-sized .mod-inside-iframe.is-live-preview .cm-content {
      and the visible == delimiters. Round the outside ends only. */
   &:is(.cm-highlight, .cm-formatting-highlight) {
     /* Hidden formatting uses two zero-width buffers and an empty widget. */
-    &:not(.cm-formatting-highlight-end):has(
-      + .cm-highlight,
-      + .cm-widgetBuffer + [contenteditable="false"]:empty + .cm-widgetBuffer + .cm-highlight
-    ) {
+    &[data-cif-highlight-next] {
       --canvas-lod-mark-end: 0px;
       border-start-end-radius: 0;
       border-end-end-radius: 0;
     }
     :is(
-      .cm-highlight:not(.cm-formatting-highlight-end),
-      .cm-highlight + .cm-widgetBuffer + [contenteditable="false"]:empty + .cm-widgetBuffer
+      [data-cif-highlight-next],
+      [data-cif-highlight-next] + .cm-widgetBuffer + [contenteditable="false"]:empty + .cm-widgetBuffer
     ) + & {
       --canvas-lod-mark-start: 0px;
       border-start-start-radius: 0;
@@ -288,11 +299,11 @@ html.canvas-lod-sized .mod-inside-iframe.is-live-preview .cm-content {
   }
 
   > .HyperMD-header + .HyperMD-list-line,
-  > .cm-line:not([class*="HyperMD-"]):not(:has(> br:only-child)) + .HyperMD-list-line {
+  > .cm-line:not([class*="HyperMD-"], [data-cif-row~="blank"]) + .HyperMD-list-line {
     padding-block-start: calc(var(--canvas-lod-p-gap, var(--p-spacing)) + var(--list-spacing));
   }
 
-  > .HyperMD-list-line-nobullet:has(> .cm-hmd-list-indent:only-child > .cm-indent-spacing:only-child):has(+ .cm-line:not([class*="HyperMD-"])) {
+  > .HyperMD-list-line-nobullet[data-cif-row~="list-gap"] {
     line-height: max(1px, var(--canvas-lod-p-gap, var(--p-spacing)));
     padding-block: 0;
   }
@@ -307,12 +318,10 @@ html.canvas-lod-sized .mod-inside-iframe.is-live-preview .cm-content {
     margin-inline-start: var(--list-indent);
   }
 
-  li:has(> :is(ol, ul)) {
-    padding-block-end: 0;
-  }
-
   li > :is(ol, ul) {
     padding-block-start: var(--list-spacing);
+    /* The final nested item already supplies this row's bottom spacing. */
+    margin-block-end: calc(-1 * var(--list-spacing));
   }
 }
 /* The editor iframe mounts a task later than the reading view is hidden.
@@ -321,7 +330,7 @@ html.canvas-lod-sized .mod-inside-iframe.is-live-preview .cm-content {
 .canvas-lod-typography > .canvas-node.is-editing > .canvas-node-container > .canvas-node-content.markdown-embed > .markdown-embed-content.canvas-lod-awaiting-editor {
   position: absolute;
   inset: 0;
-  display: block !important;
+  display: block;
   pointer-events: none;
   z-index: 1;
 }
@@ -329,27 +338,20 @@ html.canvas-lod-sized .mod-inside-iframe.is-live-preview .cm-content {
 /* A soft break in a list paragraph resumes at the parent's text column.
    The editor keeps the original source whitespace and its cursor positions. */
 html.canvas-lod-sized .mod-inside-iframe.is-live-preview .cm-content {
-  > .cm-line:not([class*="HyperMD-"]):has(> .cm-hmd-list-indent) {
-    --canvas-lod-list-column: calc(3ch + var(--canvas-lod-parent-level) * var(--list-indent));
-    padding-inline-start: var(--canvas-lod-list-column) !important;
-    text-indent: calc(-1 * var(--canvas-lod-list-column)) !important;
-  }
-
-  > .cm-line:not([class*="HyperMD-"]):has(> .cm-hmd-list-indent) > .cm-hmd-list-indent {
-    inline-size: var(--canvas-lod-list-column);
+  > .cm-line[data-cif-row~="continuation"] > .cm-hmd-list-indent {
+    inline-size: calc(3ch + var(--canvas-lod-parent-level) * var(--list-indent));
     overflow: clip;
-    text-indent: 0;
   }
 
-  > .HyperMD-list-line:has(+ .cm-line:not([class*="HyperMD-"]) > .cm-hmd-list-indent) {
+  > .HyperMD-list-line[data-cif-row~="continued"] {
     padding-block-end: 0;
   }
 
-  > .cm-line:not([class*="HyperMD-"]):has(> .cm-hmd-list-indent):not(:has(+ .cm-line:not([class*="HyperMD-"]) > .cm-hmd-list-indent)) {
+  > .cm-line[data-cif-row~="continuation"]:not([data-cif-row~="continued"]) {
     padding-block-end: var(--list-spacing);
   }
 
-  > :is(.HyperMD-list-line, .cm-line:not([class*="HyperMD-"]):has(> .cm-hmd-list-indent)) + .cm-line:not([class*="HyperMD-"]):has(> .cm-indent:only-child):has(+ .HyperMD-list-line:not(.HyperMD-list-line-1)) {
+  > :is(.HyperMD-list-line, .cm-line[data-cif-row~="continuation"]) + .cm-line:not([class*="HyperMD-"])[data-cif-row~="before-sublist"] {
     line-height: 1px;
 
     & + .HyperMD-list-line {
@@ -600,35 +602,35 @@ html.canvas-lod-sized.canvas-lod-sticky:not(.canvas-lod-borderless) > body {
   pointer-events: auto;
   cursor: pointer;
   user-select: none;
-  -webkit-box-decoration-break: clone;
-  box-decoration-break: clone;
   border-radius: 4px;
 }
 
 .canvas-lod-recalling mark.canvas-lod-cloze[data-cif-hidden="true"] {
   --cif-mask: color-mix(in srgb, var(--interactive-accent) 28%, var(--background-secondary));
-  --cif-dot: color-mix(in srgb, var(--interactive-accent) 60%, black);
-  /* Override the host's important highlight color only for covered text. */
+  --cif-dot: color-mix(in srgb, var(--interactive-accent) 60%, #000);
+  --highlight-background: var(--cif-mask);
+  --text-highlight-bg: var(--cif-mask);
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  text-shadow: none;
+  text-decoration: none;
   background:
     radial-gradient(circle at calc(50% - 4px) 50%, var(--cif-dot) 1px, transparent 1.35px),
     radial-gradient(circle at 50% 50%, var(--cif-dot) 1px, transparent 1.35px),
     radial-gradient(circle at calc(50% + 4px) 50%, var(--cif-dot) 1px, transparent 1.35px),
-    var(--cif-mask) !important;
+    var(--cif-mask);
   box-shadow: inset 0 -1px color-mix(in srgb, var(--interactive-accent) 65%, transparent);
 
-  &, & * {
-    color: transparent !important;
-    -webkit-text-fill-color: transparent !important;
-    text-shadow: none !important;
-    text-decoration-color: transparent !important;
-  }
-  & * {
-    background: transparent !important;
+  /* Hide nested strong, links and explicitly colored spans as a unit.
+     Their inline boxes continue to define the exact answer geometry. */
+  & > * {
+    opacity: 0;
+    visibility: hidden;
     pointer-events: none;
   }
 }
 .theme-dark .canvas-lod-recalling mark.canvas-lod-cloze[data-cif-hidden="true"] {
-  --cif-dot: color-mix(in srgb, var(--interactive-accent) 42%, white);
+  --cif-dot: color-mix(in srgb, var(--interactive-accent) 42%, #fff);
 }
 .canvas-lod-recalling .canvas-lod-sticky:not(.canvas-lod-borderless) mark.canvas-lod-cloze[data-cif-hidden="true"] {
   --cif-mask: rgb(67 47 27 / .16);
@@ -710,7 +712,7 @@ html.canvas-lod-sized.canvas-lod-sticky:not(.canvas-lod-borderless) > body {
 }
 /* Leave the native menu measurable while Canvas follows the selection.
    Scope this to the focused board, including controls recreated during Zen. */
-.canvas-wrapper:has(> .canvas-lod-zen) > :is(.canvas-menu-container, .canvas-controls, .canvas-card-menu) {
+.canvas-wrapper.canvas-lod-zen-active > :is(.canvas-menu-container, .canvas-controls, .canvas-card-menu) {
   visibility: hidden;
   pointer-events: none;
 }
@@ -729,7 +731,7 @@ html.canvas-lod-sized.canvas-lod-sticky:not(.canvas-lod-borderless) > body {
 }
 
 /* These controls live outside the zoom transform and the editing iframe. */
-.canvas-wrapper > :is(.canvas-lod-selection-tools, .canvas-lod-margin-panel) {
+.canvas-wrapper > .canvas-lod-selection-tools {
   position: absolute;
   z-index: var(--layer-popover);
   color: var(--text-normal);
@@ -742,12 +744,12 @@ html.canvas-lod-sized.canvas-lod-sticky:not(.canvas-lod-borderless) > body {
 }
 
 /* Only a pane too small to separate the two toolbars needs this. */
-.canvas-wrapper:has(> .canvas-lod-selection-tools.is-crowded) > .canvas-menu-container {
+.canvas-wrapper.canvas-lod-tools-crowded > .canvas-menu-container {
   opacity: 0;
   pointer-events: none;
 }
 
-.canvas-lod-selection-tools, .canvas-lod-margin-actions {
+.canvas-lod-selection-tools {
   display: flex;
   align-items: center;
   gap: 2px;
@@ -795,6 +797,48 @@ html.canvas-lod-sized.canvas-lod-sticky:not(.canvas-lod-borderless) > body {
   fill: currentColor;
 }
 
+/* Word hit areas live above the native card drag shield and follow the
+   preview's scroll offset. Only the marked lines take pointer events. */
+.canvas-node-container > .canvas-lod-margin-marks {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: var(--layer-cover);
+}
+
+.canvas-lod-margin-target {
+  outline: none;
+
+  rect {
+    fill: transparent;
+    pointer-events: all;
+    cursor: pointer;
+  }
+
+  path {
+    stroke: var(--text-accent);
+    stroke-width: 1.6;
+    stroke-dasharray: 2 3.2;
+    stroke-linecap: round;
+    pointer-events: none;
+  }
+
+  &:is(:focus-visible, [aria-expanded="true"]) {
+    rect {
+      fill: var(--interactive-accent);
+      fill-opacity: .14;
+    }
+
+    path {
+      stroke-dasharray: none;
+      stroke-width: 2;
+    }
+  }
+}
+
 .canvas > .canvas-node > button.canvas-lod-margin-marker {
   position: absolute;
   right: 5px;
@@ -811,52 +855,149 @@ html.canvas-lod-sized.canvas-lod-sticky:not(.canvas-lod-borderless) > body {
   --icon-size: 15px;
 }
 
-.canvas-wrapper.canvas-lod-inking .canvas-lod-margin-marker,
-.canvas-lod-recalling .canvas-lod-margin-marker,
-.canvas-node.is-editing .canvas-lod-margin-marker {
-  visibility: hidden;
+:is(.canvas-wrapper.canvas-lod-inking, .canvas-lod-recalling, .canvas-node.is-editing)
+  :is(.canvas-lod-margin-marker, .canvas-lod-margin-marks) {
+  display: none;
+}
+
+/* The canvas and its comments share a pane. Only the canvas is zoomed. */
+.canvas-lod-comments-open {
+  --cif-comments-width: clamp(248px, 33%, 360px);
+  container: cif-comments / inline-size;
+}
+
+.canvas-lod-comments-open > .canvas-wrapper {
+  width: calc(100% - var(--cif-comments-width));
+  right: var(--cif-comments-width);
+}
+
+.canvas-lod-comments {
+  position: absolute;
+  inset: 0 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  width: var(--cif-comments-width);
+  border-left: 1px solid var(--background-modifier-border);
+  color: var(--text-normal);
+  background: var(--background-primary);
+  font-size: var(--font-ui-small);
+  cursor: default;
+}
+
+.canvas-lod-comments-open > .canvas-wrapper > .canvas-card-menu {
+  max-width: calc(100% - 16px);
+
+  > .canvas-card-menu-button { min-width: 0; }
+}
+
+@container cif-comments (width < 560px) {
+  .canvas-lod-comments-open > .canvas-wrapper {
+    width: 100%;
+    height: 56%;
+    bottom: 44%;
+    right: 0;
+  }
+
+  .canvas-lod-comments {
+    inset: 56% 0 0;
+    width: 100%;
+    border-left: 0;
+    border-top: 1px solid var(--background-modifier-border);
+  }
+}
+
+.canvas-lod-comments-header {
+  display: flex;
+  flex: none;
+  gap: 4px;
+  align-items: center;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--background-modifier-border);
+  --icon-size: 17px;
+
+  h3 {
+    flex: 1;
+    font-size: var(--font-ui-medium);
+    margin: 0 4px;
+    font-weight: var(--font-semibold);
+  }
+
+  button[hidden] { display: none; }
+}
+
+.canvas-lod-comments-body {
+  overflow: auto;
+  overscroll-behavior: contain;
+  flex: 1;
+  min-height: 0;
+}
+
+.canvas-lod-comment-list > button,
+.canvas-lod-margin-panel > button.canvas-lod-margin-quote {
+  display: block;
+  text-align: start;
+  width: 100%;
+  white-space: normal;
+  height: auto;
+  box-shadow: none;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  line-height: 1.55;
+
+  &:is(:hover, :focus-visible) { background: var(--background-modifier-hover); }
+}
+
+.canvas-lod-comment-list > button {
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--background-modifier-border);
+
+  > span {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
+  }
+}
+
+.canvas-lod-comment-empty {
+  text-align: center;
+  color: var(--text-muted);
+  padding: 36px 18px;
+  line-height: 1.6;
+
+  strong {
+    display: block;
+    color: var(--text-normal);
+    margin-block: 6px;
+  }
 }
 
 .canvas-lod-margin-panel {
-  width: min(330px, calc(100% - 16px));
-  box-sizing: border-box;
-  padding: 12px;
-  max-height: calc(100% - 16px);
-  overflow-y: auto;
+  padding: 16px 14px;
+  color: var(--text-normal);
+}
 
-  .canvas-lod-margin-head {
-    display: flex;
-    align-items: flex-start;
-    gap: 4px;
-    margin-bottom: 10px;
+.canvas-lod-comment-list .canvas-lod-comment-source,
+.canvas-lod-margin-panel > button.canvas-lod-margin-quote {
+  color: var(--text-muted);
+  border-inline-start: 2px solid var(--interactive-accent);
+  padding-inline-start: 9px;
+  margin-bottom: 7px;
+  font-size: 12px;
+}
 
-    > button {
-      flex: none;
-      --icon-size: 15px;
-      padding: 3px;
-    }
-    > button[hidden] { display: none; }
-    > button[aria-expanded="true"] svg { transform: rotate(180deg); }
-  }
-
-  .canvas-lod-margin-quote {
-    flex: 1;
-    min-width: 0;
-    border-inline-start: 2px solid var(--interactive-accent);
-    padding-inline-start: 9px;
-    font-size: 12px;
-    line-height: 1.5;
-    color: var(--text-muted);
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
-    user-select: text;
-    max-height: 3em;
+.canvas-lod-margin-panel {
+  > button.canvas-lod-margin-quote {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
     overflow: hidden;
-
-    &.is-expanded {
-      max-height: min(15em, 24vh);
-      overflow: auto;
-    }
+    margin-bottom: 14px;
+    cursor: pointer;
   }
 
   > textarea, > .canvas-lod-margin-editor {
@@ -880,7 +1021,7 @@ html.canvas-lod-sized.canvas-lod-sticky:not(.canvas-lod-borderless) > body {
     resize: vertical;
     field-sizing: content;
     min-height: 8.5em;
-    max-height: min(40vh, 27em);
+    max-height: min(62vh, 44em);
   }
 
   .canvas-lod-margin-editor {
@@ -894,7 +1035,7 @@ html.canvas-lod-sized.canvas-lod-sticky:not(.canvas-lod-borderless) > body {
 
     > .markdown-embed-content > .markdown-preview-view,
     > .markdown-embed-content > .markdown-source-view.mod-cm6 > .cm-editor > .cm-scroller {
-      max-height: min(40vh, 27em);
+      max-height: min(62vh, 44em);
       padding: 7px 10px;
       font-size: inherit;
       scrollbar-gutter: auto;
@@ -911,29 +1052,23 @@ html.canvas-lod-sized.canvas-lod-sticky:not(.canvas-lod-borderless) > body {
     > .markdown-embed-content > .markdown-source-view.mod-cm6 > .cm-editor {
       flex: 1 1 auto;
       > .cm-scroller > .cm-sizer > .cm-contentContainer > .cm-content {
-        min-height: 7.5em;
+        min-height: 10em;
       }
     }
   }
 
-  .canvas-lod-margin-actions {
-    width: 100%;
-    padding: 6px 0 0;
-    justify-content: flex-end;
-    flex-wrap: wrap;
-
-    [data-cif-margin="save"] {
-      color: var(--text-on-accent);
-      background: var(--interactive-accent);
-    }
-
-    [data-cif-margin="delete"] { margin-inline-end: auto; }
-  }
-
-  .canvas-lod-margin-count {
+  .canvas-lod-margin-warning:not([hidden]) {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding-top: 8px;
     font-size: var(--font-ui-smaller);
-    color: var(--text-muted);
-    margin-inline: 4px auto;
+    color: var(--text-error);
+
+    > button {
+      flex: none;
+      font-size: inherit;
+    }
   }
 }
 
@@ -994,7 +1129,7 @@ html.canvas-lod-sized.canvas-lod-sticky:not(.canvas-lod-borderless) > body {
   }
 }
 
-.canvas-wrapper:is(.canvas-lod-inking, :has(> .canvas-lod-zen, > .canvas-lod-recall-bar)) > .canvas-lod-crumbs {
+.canvas-wrapper:is(.canvas-lod-inking, .canvas-lod-zen-active, .canvas-lod-review-active) > .canvas-lod-crumbs {
   display: none;
 }
 
@@ -1130,7 +1265,7 @@ html.canvas-lod-sized.canvas-lod-sticky:not(.canvas-lod-borderless) > body {
 .canvas-lod-code-builtin { color: var(--code-important); }
 .canvas-lod-code-property { color: var(--code-property); }
 
-.cm-line.HyperMD-codeblock-begin:has(.canvas-lod-code-picker) {
+.cm-line.HyperMD-codeblock-begin.canvas-lod-code-header {
   min-height: 26px;
 
   .code-block-flair {

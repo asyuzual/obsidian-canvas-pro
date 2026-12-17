@@ -1,0 +1,56 @@
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import {clearHighlightJoins, syncHighlightJoins} from './highlight-joins';
+
+function part(kind = 'highlight', nextSibling: unknown = null) {
+  return {
+    nodeType: kind === 'text' ? 3 : 1,
+    kind,
+    nextSibling,
+    joined: false,
+    classList: {
+      contains: (name: string) =>
+        kind === 'end' && name === 'cm-formatting-highlight-end',
+    },
+    matches(selector: string) {
+      if (this.kind === 'buffer') return selector === '.cm-widgetBuffer';
+      if (this.kind === 'widget')
+        return selector === '[contenteditable="false"]:empty';
+      return (
+        ['highlight', 'end'].includes(this.kind) &&
+        selector.includes('.cm-highlight')
+      );
+    },
+    toggleAttribute(_name: string, value: boolean) {
+      this.joined = value;
+    },
+    removeAttribute() {
+      this.joined = false;
+    },
+  };
+}
+
+void test('visible delimiters and hidden formatting widgets join only one continuous highlight', () => {
+  const end = part('end', part());
+  const bold = part('highlight', end);
+  const buffer = part('buffer', part('widget', part('buffer', bold)));
+  const first = part('highlight', buffer);
+  const spans = [first, bold, end];
+  const row = {querySelectorAll: () => spans} as unknown as HTMLElement;
+  const joined = () => spans.map(s => s.joined);
+  syncHighlightJoins(row);
+  assert.deepEqual(joined(), [true, true, false]);
+  // A plain-text separator must not be skipped as it would be with
+  // nextElementSibling. Recycled spans must lose their old join as well.
+  first.nextSibling = part('text', bold);
+  syncHighlightJoins(row);
+  assert.deepEqual(joined(), [false, true, false]);
+  bold.kind = 'plain';
+  syncHighlightJoins(row);
+  assert.deepEqual(joined(), [false, false, false]);
+  first.nextSibling = end;
+  syncHighlightJoins(row);
+  assert.ok(first.joined);
+  clearHighlightJoins(row);
+  assert.deepEqual(joined(), [false, false, false]);
+});

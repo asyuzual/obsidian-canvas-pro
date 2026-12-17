@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import type {EditorView} from '@codemirror/view';
+import type {EditorView, ViewUpdate} from '@codemirror/view';
 import {cardCaret, watchCardCaret} from './card-caret';
 
 type Module = typeof import('@codemirror/view');
@@ -10,13 +10,14 @@ void test('only a focused, writable Canvas insertion point gets one extra marker
   let layer!: Options;
   const selection = {main: {empty: true}, ranges: [{}]};
   const classes = new Set(['canvas-lod-sized']);
+  let surface = '.markdown-source-view.mod-inside-iframe';
   let highlighted = false;
   const host = {
     dom: {
       ownerDocument: {
         documentElement: {classList: {contains: (s: string) => classes.has(s)}},
       },
-      closest: () => true,
+      closest: (selector: string) => selector === surface,
     },
     domAtPos: () => ({
       node: {nodeType: 3, parentElement: {closest: () => highlighted}},
@@ -39,26 +40,40 @@ void test('only a focused, writable Canvas insertion point gets one extra marker
     },
   } as unknown as Module);
   const draw = () => layer.markers(view);
-  assert.deepEqual(draw(), ['canvas-lod-caret']);
+  const onFocus = () =>
+    layer.update({view, focusChanged: true} as ViewUpdate, {} as HTMLElement);
+  function checkInsertionPoint() {
+    assert.ok(onFocus());
+    assert.deepEqual(draw(), ['canvas-lod-caret']);
+    selection.main.empty = false;
+    assert.deepEqual(draw(), []);
+    selection.main.empty = true;
+    selection.ranges.push({});
+    assert.deepEqual(draw(), []);
+    selection.ranges.pop();
+    host.hasFocus = false;
+    assert.deepEqual(draw(), []);
+    host.hasFocus = true;
+    host.state.readOnly = true;
+    assert.deepEqual(draw(), []);
+    host.state.readOnly = false;
+  }
+  checkInsertionPoint();
   highlighted = true;
   assert.deepEqual(draw(), ['canvas-lod-caret canvas-lod-caret-on-light']);
   highlighted = false;
-  selection.main.empty = false;
-  assert.deepEqual(draw(), []);
-  selection.main.empty = true;
-  selection.ranges.push({});
-  assert.deepEqual(draw(), []);
-  selection.ranges.pop();
-  host.hasFocus = false;
-  assert.deepEqual(draw(), []);
-  host.hasFocus = true;
-  host.state.readOnly = true;
-  assert.deepEqual(draw(), []);
-  host.state.readOnly = false;
   classes.clear();
   assert.deepEqual(draw(), []);
+
+  surface = '.canvas-lod-margin-editor';
+  checkInsertionPoint();
+  highlighted = true;
+  assert.deepEqual(draw(), ['canvas-lod-caret']);
+
+  surface = '.markdown-source-view';
+  assert.equal(onFocus(), false);
+  assert.deepEqual(draw(), []);
   classes.add('canvas-lod-sized');
-  host.dom.closest = () => false;
   assert.deepEqual(draw(), []);
 });
 

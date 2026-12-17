@@ -28,8 +28,11 @@ type BaseEmbed = new (
 // container. Only use the file-less base, never the card or file subclass.
 function embedBase(child: unknown): BaseEmbed | undefined {
   if (!child || typeof child !== 'object') return;
-  const prototype = Object.getPrototypeOf(child);
-  const base = prototype && Object.getPrototypeOf(prototype);
+  const prototype = Reflect.getPrototypeOf(child);
+  const base = (prototype && Reflect.getPrototypeOf(prototype)) as Record<
+    string,
+    unknown
+  > | null;
   if (
     !base ||
     typeof base.constructor !== 'function' ||
@@ -56,12 +59,14 @@ export function marginLive(
   text: string,
   locked: boolean,
   name: string,
+  changed?: () => void,
 ): MarginDraft | undefined {
   const Base = embedBase(child);
   if (!Base) return;
   class Draft extends Base {
     save(value: string) {
       this.text = value;
+      if (ready) changed?.();
     }
     getFoldInfo() {
       return null;
@@ -69,9 +74,9 @@ export function marginLive(
     onMarkdownFold() {}
     applyScope() {}
   }
+  let ready = false;
   const embed = new Draft(app, container, null);
   const destroy = () => embed.unload();
-  let ready = false;
   try {
     embed.editable = !locked;
     embed.load();

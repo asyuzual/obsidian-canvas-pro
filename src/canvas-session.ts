@@ -52,6 +52,7 @@ export class CanvasSession extends Features {
   typography?: CardTypography;
   recall?: ReturnType<typeof installRecall>;
   zen?: ReturnType<typeof installZen>;
+  comments?: NonNullable<ReturnType<typeof installTextTools>>['comments'];
 
   constructor(
     app: App,
@@ -79,6 +80,7 @@ export class CanvasSession extends Features {
     let textTools: ReturnType<typeof installTextTools>;
     this.mount(label('选中文字', 'Text selection'), () => {
       textTools = installTextTools(canvas, app);
+      this.comments = textTools?.comments;
       return textTools;
     });
     this.mount(label('排版', 'Typography'), () => {
@@ -86,9 +88,20 @@ export class CanvasSession extends Features {
       this.typography = new CardTypography(layer, textTools?.attach);
       return this.typography;
     });
-    this.mount(label('旁批标记', 'Margin markers'), () =>
+    this.mount(label('评论标记', 'Comment markers'), () =>
       textTools ? watchMarginNotes(canvas, textTools.mark) : null,
     );
+    this.mount(label('评论栏', 'Comments'), () => {
+      const canvasView = view as FileView;
+      if (!this.comments || typeof canvasView.addAction !== 'function')
+        return null;
+      const action = canvasView.addAction(
+        'messages-square',
+        label('显示或收起评论', 'Toggle comments'),
+        this.comments.toggle,
+      );
+      return () => action.remove();
+    });
     let toolbar: ReturnType<typeof installSelectionTools>;
     this.mount(label('卡片边框和背景', 'Card borders and backgrounds'), () =>
       installCardBorders(canvas, () => toolbar?.refresh()),

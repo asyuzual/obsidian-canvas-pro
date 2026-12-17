@@ -325,7 +325,7 @@ export class InkStore {
   private watch(key: Hook) {
     const canvas = this.canvas;
     const original = Object.getOwnPropertyDescriptor(canvas, key);
-    const previous = canvas[key];
+    const previous: unknown = Reflect.get(canvas, key);
     if (typeof previous !== 'function' || !canHook(canvas, key)) {
       if (key === 'clear' || key === 'importData')
         throw new Error('Ink cannot watch ' + key);

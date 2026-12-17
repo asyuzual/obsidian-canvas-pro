@@ -94,7 +94,8 @@ export function installZen(value: unknown, wrapper?: HTMLElement) {
     win.removeEventListener('keydown', onEditorEscape, CAPTURE);
     targets = [];
     file = undefined;
-    if (bright.size) layer.classList.remove(MODE);
+    layer.classList.remove(MODE);
+    wrapper.classList.remove('canvas-lod-zen-active');
     for (const el of bright) el.removeAttribute(NEAR);
     bright.clear();
   };
@@ -218,6 +219,7 @@ export function installZen(value: unknown, wrapper?: HTMLElement) {
         )
           wrapper.focus({preventScroll: true});
         layer.classList.add(MODE);
+        wrapper.classList.add('canvas-lod-zen-active');
         wrapper.addEventListener('keydown', onKey, CAPTURE);
         win.addEventListener('keydown', onEditorEscape, CAPTURE);
         const classes = {attributes: true, attributeFilter: ['class']};

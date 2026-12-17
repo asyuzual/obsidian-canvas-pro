@@ -13,6 +13,11 @@ const scheduler = fsrs({
   relearning_steps: ['10m'],
 });
 const MAX_INTERVAL_MS = scheduler.parameters.maximum_interval * 86_400_000;
+const reviewStates = new Set<number>([
+  State.Learning,
+  State.Review,
+  State.Relearning,
+]);
 
 /** A source may appear in several canvases. Keep identities independent of
  * position and formatting. Neither the source nor the prompt goes to disk. */
@@ -59,8 +64,7 @@ function valid(value: unknown): value is Progress {
     natural(lapses) &&
     lapses <= reps &&
     natural(state) &&
-    state >= State.Learning &&
-    state <= State.Relearning &&
+    reviewStates.has(state) &&
     natural(value.scheduled_days) &&
     value.scheduled_days <= scheduler.parameters.maximum_interval &&
     value.learning_steps === 0 &&

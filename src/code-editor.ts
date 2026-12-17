@@ -25,9 +25,9 @@ function target(view: EditorView) {
 }
 
 export function codeEditor(
-  cm = require('@codemirror/view') as ViewModule,
-  state = require('@codemirror/state') as typeof import('@codemirror/state'),
-  language = require('@codemirror/language') as {
+  cm: ViewModule,
+  state: typeof import('@codemirror/state'),
+  language: {
     syntaxTree: (state: EditorState) => Tree;
   },
 ): Extension {
@@ -49,18 +49,13 @@ export function codeEditor(
     }
 
     toDOM(view: EditorView) {
-      const doc = view.dom.ownerDocument;
-      const select = doc.createElement('select');
-      select.className = 'canvas-lod-code-picker';
+      const select = createEl('select', {cls: 'canvas-lod-code-picker'});
       select.ariaLabel = label(
         '指定并写入代码块语言',
         'Set code fence language',
       );
       const option = (value: string, text: string) => {
-        const item = doc.createElement('option');
-        item.value = value;
-        item.textContent = text;
-        select.append(item);
+        select.createEl('option', {text, attr: {value}});
       };
       option(
         '',
@@ -150,6 +145,9 @@ export function codeEditor(
           next.set(source, entry);
           if (!current.readOnly)
             ranges.push(
+              cm.Decoration.line({class: 'canvas-lod-code-header'}).range(
+                current.doc.lineAt(header).from,
+              ),
               cm.Decoration.widget({
                 widget: new Picker(entry.lang),
                 side: 1,

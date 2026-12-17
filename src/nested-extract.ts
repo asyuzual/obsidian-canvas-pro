@@ -40,12 +40,15 @@ function redirect(
   const field = from ? 'canvasLodFromNodes' : 'canvasLodToNodes';
   const end = from ? 'fromNode' : 'toNode';
   const previous: unknown = edge[field];
+  const path = [edge[end]];
   if (previous !== undefined) {
     if (!Array.isArray(previous)) throw new Error('Invalid endpoint history');
-    for (const id of previous)
+    for (const id of previous) {
       if (!identifier(id)) throw new Error('Invalid endpoint ID');
+      path.push(id);
+    }
   }
-  edge[field] = [edge[end], ...(previous ?? [])];
+  edge[field] = path;
   edge[end] = entryId;
 }
 

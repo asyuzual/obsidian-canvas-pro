@@ -183,7 +183,7 @@ export function tokenizeCode(source: string, lang: CodeLanguage): Token[] {
   );
   for (const match of source.matchAll(pattern)) {
     const value = match[0];
-    const from = match.index!;
+    const from = match.index;
     const to = from + value.length;
     let kind: Token['kind'];
     if (match[1]) kind = 'comment';

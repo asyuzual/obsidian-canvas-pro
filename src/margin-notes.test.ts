@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import fc from 'fast-check';
-import {getMarginNotes, saveMarginNote} from './margin-notes';
+import {getMarginNotes, marginWriter, saveMarginNote} from './margin-notes';
 import {check} from './property';
 
 function fixture(initial: Record<string, unknown>) {
@@ -10,7 +10,7 @@ function fixture(initial: Record<string, unknown>) {
   const node = {
     isEditing: false,
     getData: () => data,
-    setData(next: typeof data) {
+    setData(this: void, next: typeof data) {
       data = next;
       calls.push('set');
     },
@@ -25,6 +25,47 @@ function fixture(initial: Record<string, unknown>) {
 }
 
 const sample = {id: 'a1', quote: '一句话', text: '边注'};
+
+void test('successive autosaves update one marked passage and skip unchanged drafts', () => {
+  const {board, node, calls} = fixture({type: 'text', text: '原文'});
+  const note = {
+    ...sample,
+    text: '',
+    marginAnchor: {prefix: '先', suffix: '后'},
+  };
+  const writer = marginWriter(board, 'a', note, true, () => true);
+  assert.ok(writer.save('  '));
+  assert.equal(writer.exists, false);
+  assert.deepEqual(calls, []);
+  for (const text of ['第一版', '第二版', '', '**新内容**']) {
+    assert.ok(writer.save(text));
+    assert.ok(writer.exists);
+    assert.ok(writer.save(text));
+    assert.deepEqual(getMarginNotes(node), [{...note, text}]);
+    assert.deepEqual(calls.splice(0), ['flush', 'set', 'save', 'flush']);
+  }
+  assert.ok(writer.remove());
+  assert.deepEqual(node.getData(), {type: 'text', text: '原文'});
+});
+
+void test('failed autosaves can retry but cannot overwrite another pane or another canvas', () => {
+  const {board, node} = fixture({type: 'text', canvasLodMarginNotes: [sample]});
+  let sameSource = true;
+  const writer = marginWriter(board, 'a', sample, false, () => sameSource);
+  board.readonly = true;
+  assert.ok(!writer.save('draft'));
+  board.readonly = false;
+  assert.ok(writer.save('draft'));
+  sameSource = false;
+  assert.ok(!writer.save('another board'));
+  assert.ok(!writer.remove());
+  sameSource = true;
+  const other = {...sample, text: 'external'};
+  node.setData({type: 'text', canvasLodMarginNotes: [other]});
+  assert.ok(!writer.save('next'));
+  assert.ok(!writer.remove());
+  assert.deepEqual(getMarginNotes(node), [other]);
+});
 
 void test('adding, editing and deleting a margin note preserves all other card data', () =>
   check(

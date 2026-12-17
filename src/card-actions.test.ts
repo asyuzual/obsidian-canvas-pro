@@ -175,7 +175,7 @@ cardProperty(
     selection.add(group);
     const cards = new Set([...selection, a, b]);
     const original = structuredClone(canvas.getSelectionData(cards));
-    const insert = canvas.importData;
+    const insert = canvas.importData.bind(canvas);
     canvas.importData = (data, replace) => {
       assert.deepEqual(
         data.nodes,
@@ -384,8 +384,8 @@ cardProperty(
     edges.set('occupied', {id: 'occupied', fromNode: 'b', toNode: 'g'});
     if (fault === 'duplicate')
       edges.set('another', {...edges.get('edge')!, id: 'another'});
-    const clone = canvas.cloneData;
-    const read = canvas.getSelectionData;
+    const clone = canvas.cloneData.bind(canvas);
+    const read = canvas.getSelectionData.bind(canvas);
     if (fault === 'snapshot')
       canvas.getSelectionData = items => ({...read(items), nodes: []});
     canvas.cloneData = (source, offset) => {
@@ -425,7 +425,7 @@ cardProperty(
   fc.tuple(outcome, result, access),
   ({canvas, selection, a, b, calls, edges}, [stored, reply, route]) => {
     selection.add(b);
-    const insert = canvas.importData;
+    const insert = canvas.importData.bind(canvas);
     if (route === 'selection') delete canvas.edges;
     canvas.importData = (data, replace) => {
       if (stored !== 'none') {

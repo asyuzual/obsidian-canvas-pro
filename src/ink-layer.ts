@@ -595,11 +595,9 @@ export class InkLayer {
   finish(stroke: InkStroke) {
     if (stroke.nodeId === undefined) {
       const crossing = attempt('board ink bounds', () => {
-        const query = this.canvas.getIntersectingNodes;
+        const query = this.canvas.getIntersectingNodes?.bind(this.canvas);
         if (!query) return;
-        return crossesCard(stroke.points, stroke.width, box =>
-          query.call(this.canvas, box),
-        );
+        return crossesCard(stroke.points, stroke.width, query);
       });
       // A host without a spatial index can still resolve rendered cards.
       if (

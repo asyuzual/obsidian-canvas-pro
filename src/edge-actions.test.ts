@@ -82,7 +82,7 @@ function fixture(extra: Partial<CanvasEdgeData> = {}) {
         calls.push('history');
       },
     },
-    applyHistory(next: CanvasEdgeData) {
+    applyHistory(this: void, next: CanvasEdgeData) {
       edge.setData(next);
       return 42;
     },
@@ -112,7 +112,7 @@ void test('reverse a native edge and its nested paths in one undo step', () => {
     fromSide: 'top',
     toNode: 'A',
     toSide: 'right',
-    canvasLodFromNodes: canvasLodToNodes,
+    canvasLodFromNodes: canvasLodToNodes as unknown,
   });
   assert.deepEqual(calls, ['history', 'save', 'history', 'focus']);
   checkIndexes();
@@ -272,7 +272,7 @@ function directionFixture() {
     }
   }
   const proto = Popup.prototype as unknown as Menu;
-  const original = proto.setParentElement;
+  const original = Object.getOwnPropertyDescriptor(proto, 'setParentElement');
   const install = () =>
     installDirectionMenus(proto, () => {
       failures++;
@@ -329,7 +329,10 @@ void test('append one action inside the original direction menu only', () => {
   assert.equal(new Popup().setParentElement(button).titles.length, 3);
   dispose();
   menus.destroy();
-  assert.equal(proto.setParentElement, original);
+  assert.deepEqual(
+    Object.getOwnPropertyDescriptor(proto, 'setParentElement'),
+    original,
+  );
 });
 
 void test('a stale or unloaded menu cannot write to another connection', () => {
@@ -353,7 +356,10 @@ void test('preserve a later menu wrapper and skip a locked host', () => {
   const {board, button, Popup, install, proto} = directionFixture();
   const menus = install()!;
   const dispose = menus.mount(board)!;
-  const ours = Popup.prototype.setParentElement;
+  const ours = Object.getOwnPropertyDescriptor(
+    Popup.prototype,
+    'setParentElement',
+  )!.value as typeof Popup.prototype.setParentElement;
   const later = function (this: InstanceType<typeof Popup>, b: unknown) {
     return ours.call(this, b);
   };
@@ -363,7 +369,7 @@ void test('preserve a later menu wrapper and skip a locked host', () => {
   });
   dispose();
   menus.destroy();
-  assert.equal(Popup.prototype.setParentElement, later);
+  assert.ok(Popup.prototype.setParentElement === later);
   assert.equal(install(), undefined);
   assert.equal(new Popup().setParentElement(button).titles.length, 3);
 });

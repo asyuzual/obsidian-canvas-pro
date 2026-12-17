@@ -51,7 +51,7 @@ export function writable(c: NestedBoard) {
     c.wrapperEl.isConnected &&
     !!c.view.file &&
     !c.wrapperEl.classList.contains('canvas-lod-inking') &&
-    !c.wrapperEl.querySelector('.canvas-lod-margin-panel') &&
+    !c.wrapperEl.classList.contains('canvas-lod-comment-editing') &&
     typeof c.getData === 'function' &&
     typeof c.importData === 'function' &&
     typeof c.requestSave === 'function' &&

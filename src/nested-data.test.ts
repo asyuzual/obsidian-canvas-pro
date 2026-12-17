@@ -250,7 +250,7 @@ void test('source checks retain stacking order but imported graph checks tolerat
   assert.ok(!sameData(shuffled, after));
   assert.ok(sameGraph(shuffled, after));
   const {edit, writes, saves} = transaction();
-  const apply = edit.replace;
+  const apply = edit.replace.bind(edit);
   edit.replace = data => {
     data.nodes.reverse();
     apply(data);
@@ -278,7 +278,7 @@ void test('a changed canvas or inactive view prevents any write', async () => {
 void test('partial imports, thrown imports and lost edge attributes restore the original before saving', async () => {
   for (const failure of ['missing', 'throw', 'metadata']) {
     const {edit, writes, saves} = transaction();
-    const apply = edit.replace;
+    const apply = edit.replace.bind(edit);
     edit.replace = data => {
       apply(data);
       if (writes.length !== 1) return;
@@ -296,7 +296,7 @@ void test('partial imports, thrown imports and lost edge attributes restore the 
 void test('disk errors or a wrong read-back trigger one verified rollback, including a failed recovery', async () => {
   for (const failure of ['reject', 'mismatch', 'recovery'] as const) {
     const {edit, writes, saves} = transaction();
-    const save = edit.save;
+    const save = edit.save.bind(edit);
     edit.save = async () => {
       const saved = await save();
       if (saves.length === 1 && failure === 'reject') throw new Error('I/O');
@@ -339,7 +339,7 @@ void test('an external disk revision or a later edit during the rollback check s
     edit.begin = () => {
       begins++;
     };
-    const save = edit.save;
+    const save = edit.save.bind(edit);
     edit.save = async () => {
       if (writes.length === 1) throw new Error('Save failed');
       return save();
@@ -358,7 +358,7 @@ void test('an external disk revision or a later edit during the rollback check s
 
 void test('an incomplete rollback never writes a second partial graph to disk', async () => {
   const {edit, saves} = transaction();
-  const replace = edit.replace;
+  const replace = edit.replace.bind(edit);
   edit.replace = data => {
     data.nodes.shift();
     replace(data);
@@ -392,7 +392,7 @@ void test('the child content, path and identity are checked again after saving t
       getAbstractFileByPath: () => indexed,
     } as unknown as Parameters<typeof createCheckedCanvas>[0];
     edit.verifyChild = await createCheckedCanvas(vault, path, data);
-    const save = edit.save;
+    const save = edit.save.bind(edit);
     edit.save = async () => {
       const saved = await save();
       if (change === 'deleted') indexed = null;
@@ -453,9 +453,10 @@ function host() {
     });
   const [group, text, entry] = nodes.values();
   const selection = new Set([group]);
+  const classes = new Set<string>();
   const wrapper = {
     ownerDocument: {defaultView: {MutationObserver: class {}}},
-    classList: {contains: () => false},
+    classList: {contains: (token: string) => classes.has(token)},
     querySelector: (): object | null => null,
     isConnected: true,
   };
@@ -472,11 +473,11 @@ function host() {
     requestPushHistory: {run: () => steps.push('history')},
     requestSave: () => steps.push('save'),
   } as unknown as NestedBoard;
-  return {board, steps, selection, wrapper, group, text, entry};
+  return {board, steps, selection, wrapper, classes, group, text, entry};
 }
 
 void test('a selected group expands only for extraction, and detached, locked or editing cards cannot be pinned', () => {
-  const {board, wrapper, group, text, entry} = host();
+  const {board, wrapper, classes, group, text, entry} = host();
   assert.ok(nestedHost(board, board.view));
   assert.ok(!nestedHost({...board, nodes: null}, board.view));
   assert.ok(writable(board));
@@ -493,17 +494,22 @@ void test('a selected group expands only for extraction, and detached, locked or
   wrapper.isConnected = false;
   assert.equal(pinSelection(board), undefined);
   wrapper.isConnected = true;
-  wrapper.classList.contains = () => true;
+  classes.add('canvas-lod-inking');
   assert.equal(pinSelection(board), undefined);
-  wrapper.classList.contains = () => false;
+});
+
+void test('an open comments panel blocks pinning only during editing', () => {
+  const {board, wrapper, classes} = host();
   wrapper.querySelector = () => ({});
+  assert.ok(pinSelection(board));
+  classes.add('canvas-lod-comment-editing');
   assert.equal(pinSelection(board), undefined);
 });
 
 void test('a mixed selection pins together and unpins in a second undo step without replacing the source', () => {
   const {board, selection, group, text, steps} = host();
   selection.add(text);
-  const set = text.setData;
+  const set = text.setData.bind(text);
   text.setData = () => assert.fail('Already pinned card must be left alone');
   const pin = pinSelection(board);
   assert.ok(pin?.pin);
@@ -550,16 +556,16 @@ void test('clicking a badge unpins only its own card and leaves selection, notes
 });
 
 void test('stale, locked and editing badges are inert even when no card is selected', () => {
-  const {board, selection, text, wrapper, steps} = host();
+  const {board, selection, text, classes, steps} = host();
   selection.clear();
   assert.equal(unpinCard(board, {...text}), undefined);
   assert.equal(unpinCard({...board, readonly: true}, text), undefined);
   text.isEditing = true;
   assert.equal(unpinCard(board, text), undefined);
   text.isEditing = false;
-  wrapper.classList.contains = () => true;
+  classes.add('canvas-lod-inking');
   assert.equal(unpinCard(board, text), undefined);
-  wrapper.classList.contains = () => false;
+  classes.clear();
   assert.deepEqual(steps, []);
   unpinCard(board, text)?.run();
   assert.equal(text.getData().canvasLodPreview, undefined);
@@ -576,7 +582,7 @@ void test('pinning rejects unknown metadata, unnamed groups and restores earlier
   assert.equal(pinSelection(board), undefined);
   group.setData(before.nodes[0]);
   selection.add(entry);
-  const set = entry.setData;
+  const set = entry.setData.bind(entry);
   entry.setData = next => {
     set(next);
     entry.setData = set;
@@ -691,7 +697,7 @@ void test('a rolled-back parent save preserves redo and entries evicted at capac
 void test('input while saving gets its own undo step and later history is never overwritten', async () => {
   for (const changed of [false, true]) {
     const {host, edit, history} = withHistory(0);
-    const save = edit.save;
+    const save = edit.save.bind(edit);
     edit.save = async restoring => {
       const saved = await save(restoring);
       if (!restoring) {

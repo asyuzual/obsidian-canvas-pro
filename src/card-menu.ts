@@ -1,4 +1,4 @@
-import {Notice, setIcon, setTooltip} from 'obsidian';
+import {Notice, setIcon, setTooltip, View} from 'obsidian';
 import type {EventRef, Menu, Plugin} from 'obsidian';
 import {toggleCardBorders, willHideBorders} from './card-borders';
 import {label} from './language';
@@ -40,9 +40,10 @@ export function installSelectionTools(
   const win = wrapper?.ownerDocument.defaultView;
   if (!wrapper || !win?.MutationObserver) return null;
   function control(name: string, icon: string, action: () => void) {
-    const el = win!.document.createElement('button');
-    el.type = 'button';
-    el.className = 'clickable-icon canvas-lod-' + name + '-toggle';
+    const el = createEl('button', {
+      cls: 'clickable-icon canvas-lod-' + name + '-toggle',
+      attr: {type: 'button'},
+    });
     setIcon(el, icon);
     el.addEventListener('pointerdown', event => {
       event.preventDefault();
@@ -296,7 +297,7 @@ export function registerCardActions(
         name: action.name,
         checkCallback: checking =>
           attempt(action.id, () => {
-            const view = workspace.activeLeaf?.view;
+            const view = workspace.getActiveViewOfType(View);
             if (view?.getViewType() !== 'canvas') return false;
             const canvas = (view as {canvas?: unknown}).canvas;
             if (!action.title(canvas)) return false;

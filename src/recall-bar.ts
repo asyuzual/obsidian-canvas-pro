@@ -7,10 +7,10 @@ export function reviewBar(
   grade: (remembered: boolean) => void,
   exit: () => void,
 ) {
-  const bar = wrapper.ownerDocument.createElement('div');
-  bar.className = 'canvas-lod-recall-bar';
-  bar.setAttribute('role', 'group');
-  bar.setAttribute('aria-label', label('原地复习', 'Active Recall'));
+  const bar = createDiv({
+    cls: 'canvas-lod-recall-bar',
+    attr: {role: 'group', 'aria-label': label('原地复习', 'Active Recall')},
+  });
   const title = bar.createSpan({cls: 'canvas-lod-recall-title'});
   setIcon(title, 'book-open-check');
   title.createSpan({text: label('复习', 'Recall')});

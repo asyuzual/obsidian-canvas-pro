@@ -42,7 +42,7 @@ void test('import observers survive a failing subscriber and restore native and 
   watch();
   ink.destroy();
   bad();
-  assert.equal(board.importData, raw);
+  assert.ok(board.importData === raw);
 });
 
 void test('locked importData falls back to incremental updates without borders or a board scan', async () => {
@@ -109,8 +109,8 @@ void test('locked importData falls back to incremental updates without borders o
     await Promise.resolve();
     assert.equal(batches.length, 3);
     assert.equal(board.addNode, before);
-    assert.equal(nodes.set, Map.prototype.set);
-    assert.equal(nodes.delete, Map.prototype.delete);
+    assert.ok(nodes.set === Map.prototype.set);
+    assert.ok(nodes.delete === Map.prototype.delete);
   }
 });
 
@@ -130,7 +130,10 @@ void test('locked imports observe in-place history changes, without intercepting
     },
     requestSave() {},
   };
-  const original = board.applyHistory;
+  const original: unknown = Object.getOwnPropertyDescriptor(
+    board,
+    'applyHistory',
+  )?.value;
   const applied: (typeof initial)[] = [];
   for (const locked of [false, true]) {
     if (locked)
@@ -150,7 +153,7 @@ void test('locked imports observe in-place history changes, without intercepting
     assert.deepEqual(applied.splice(0), [initial, updated, initial]);
     assert.equal(board.nodes.get(card.id), card);
     stop();
-    assert.equal(board.applyHistory, original);
+    assert.ok(board.applyHistory === original);
   }
 });
 

@@ -1,9 +1,11 @@
 import {attempt} from './lifecycle';
+import type {MarginAnchor} from './margin-anchor';
 
 export interface MarginNote {
   id: string;
   quote: string;
   text: string;
+  marginAnchor?: MarginAnchor;
 }
 
 interface CardData {
@@ -25,7 +27,8 @@ interface Board {
   requestSave(): void;
 }
 
-function valid(note: MarginNote) {
+function valid(value: unknown): value is MarginNote {
+  const note = value as Partial<MarginNote> | null;
   return (
     typeof note?.id === 'string' &&
     !!note.id.trim() &&
@@ -44,8 +47,9 @@ function read(card: Card) {
   )
     return;
   const {canvasLodMarginNotes: stored = []} = data;
-  if (!Array.isArray(stored) || !stored.every(valid)) return;
-  const notes: MarginNote[] = stored;
+  if (!Array.isArray(stored)) return;
+  const notes: unknown[] = stored;
+  if (!notes.every(valid)) return;
   if (new Set(notes.map(n => n.id)).size !== notes.length) return;
   return {data, notes};
 }
@@ -66,6 +70,7 @@ export function saveMarginNote(
   sourceId: string,
   note: MarginNote,
   previous?: MarginNote,
+  empty: 'remove' | 'keep' = 'remove',
 ): boolean {
   const board = canvas as Board;
   return (
@@ -95,7 +100,7 @@ export function saveMarginNote(
           return false;
       } else if (old) return false;
       const updated = notes.slice();
-      if (!note.text.trim()) {
+      if (!note.text.trim() && empty === 'remove') {
         if (index < 0) return false;
         updated.splice(index, 1);
       } else if (index < 0) updated.push({...note});
@@ -118,4 +123,42 @@ export function saveMarginNote(
       return true;
     }) ?? false
   );
+}
+
+/** Advance the optimistic write check after each successful autosave.
+ * Clearing an existing note keeps the marker until an explicit delete. */
+export function marginWriter(
+  canvas: unknown,
+  sourceId: string,
+  note: MarginNote,
+  fresh: boolean,
+  validSource: () => boolean,
+) {
+  let saved = fresh ? undefined : note;
+  return {
+    save(text: string) {
+      if (saved ? text === saved.text : !text.trim()) return true;
+      const next = {...note, text};
+      if (
+        !validSource() ||
+        !saveMarginNote(canvas, sourceId, next, saved, 'keep')
+      )
+        return false;
+      saved = next;
+      return true;
+    },
+    remove() {
+      return (
+        !saved ||
+        (validSource() &&
+          saveMarginNote(canvas, sourceId, {...saved, text: ''}, saved))
+      );
+    },
+    get exists() {
+      return !!saved;
+    },
+    get latest() {
+      return saved;
+    },
+  };
 }

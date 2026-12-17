@@ -10,7 +10,45 @@ import {toolButton} from './tool-button';
 const CLOZE = 'canvas-lod-cloze';
 const MODE = 'canvas-lod-recalling';
 
+// Inline paint can override any theme selector. Suspend only those properties
+// on covered answers, preserving font metrics, wrapping and the source note.
+const paint =
+  /^(?:background(?:-|$)|color$|box-shadow$|text-(?:decoration|shadow)|-webkit-text-(?:fill|stroke))/;
+const masked = new WeakMap<HTMLElement, () => void>();
+
+function cover(mark: HTMLElement) {
+  const raw = mark.getAttribute('style');
+  if (!raw) return;
+  const style = mark.style;
+  const props = Array.from(style)
+    .filter(name => paint.test(name))
+    .map(name => [
+      name,
+      style.getPropertyValue(name),
+      style.getPropertyPriority(name),
+    ]);
+  if (!props.length) return;
+  for (const [name] of props) style.removeProperty(name);
+  const remaining = mark.getAttribute('style');
+  masked.set(mark, () => {
+    if (mark.getAttribute('style') === remaining)
+      mark.setAttribute('style', raw);
+    else {
+      // Another plugin can change the mark while this round is open.
+      for (const [name, value, priority] of props)
+        if (!style.getPropertyValue(name))
+          style.setProperty(name, value, priority);
+    }
+  });
+}
+
+function uncover(mark: HTMLElement) {
+  masked.get(mark)?.();
+  masked.delete(mark);
+}
+
 function restore(mark: HTMLElement) {
+  uncover(mark);
   mark.classList.remove(CLOZE);
   for (const attr of [
     'data-cif-hidden',
@@ -42,8 +80,10 @@ function begin(
   const bar = reviewBar(wrapper, toggleAll, grade, () => stop(true));
   cleanup.add(bar.remove);
   layer.classList.add(MODE);
+  wrapper.classList.add('canvas-lod-review-active');
   cleanup.add(() => {
     layer.classList.remove(MODE);
+    wrapper.classList.remove('canvas-lod-review-active');
     for (const mark of marks.keys()) restore(mark);
     marks.clear();
   });
@@ -58,9 +98,13 @@ function begin(
       active ||= here;
       if (el.dataset.cifHidden !== String(covered)) {
         el.dataset.cifHidden = String(covered);
-        if (covered)
+        if (covered) {
+          cover(el);
           el.setAttribute('aria-label', label('揭晓答案', 'Reveal answer'));
-        else el.removeAttribute('aria-label');
+        } else {
+          uncover(el);
+          el.removeAttribute('aria-label');
+        }
       }
       el.toggleAttribute('data-cif-current', here);
     }
@@ -125,7 +169,7 @@ function begin(
             hit.classList.contains(CLOZE) &&
             hit.closest('.canvas-node') === card,
         );
-      if (match instanceof win.HTMLElement) el = match;
+      if (match?.instanceOf(win.HTMLElement)) el = match;
     }
     const key = el && marks.get(el);
     if (!el || !key || board.isHoldingSpace) return;
@@ -215,7 +259,7 @@ function begin(
       }
       if (r.target === layer) {
         for (const n of Array.from(r.addedNodes)) {
-          if (n instanceof win.HTMLElement && n.matches(nodes)) changed.add(n);
+          if (n.instanceOf(win.HTMLElement) && n.matches(nodes)) changed.add(n);
         }
         detached ||= r.removedNodes.length > 0;
         continue;
@@ -224,7 +268,7 @@ function begin(
         r.target.nodeType === 1
           ? (r.target as Element)
           : r.target.parentElement;
-      if (target instanceof win.SVGElement) continue;
+      if (target?.instanceOf(win.SVGElement)) continue;
       const el = target?.closest<HTMLElement>(nodes);
       if (el) changed.add(el);
     }

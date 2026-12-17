@@ -7,8 +7,8 @@ import {attempt} from './lifecycle';
 // workspace event for it. setParentElement is called before showAtPosition,
 // while addItem still works. Only act on a registered Canvas toolbar.
 export function installDirectionMenus(proto: Menu, failed: () => void) {
-  const original = proto.setParentElement;
   const descriptor = Object.getOwnPropertyDescriptor(proto, 'setParentElement');
+  const original = descriptor?.value as Menu['setParentElement'] | undefined;
   if (typeof original !== 'function' || !descriptor?.writable) return;
   const rows = new WeakMap<HTMLElement, (menu: Menu) => void>();
   const extended = new WeakSet<Menu>();
@@ -62,7 +62,7 @@ export function installDirectionMenus(proto: Menu, failed: () => void) {
         history.destroy();
       };
     },
-    destroy() {
+    destroy(this: void) {
       active = false;
       // Leave wrappers installed later by other plugins intact.
       if (proto.setParentElement === wrapped)

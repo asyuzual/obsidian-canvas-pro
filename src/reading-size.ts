@@ -1,5 +1,7 @@
 import {BORDERLESS, STICKY} from './card-borders';
 import {watchCardCaret} from './card-caret';
+import {clearRowLayout, syncRowLayout, watchEditorRows} from './editor-rows';
+import {clearHighlightJoins, syncHighlightJoins} from './highlight-joins';
 import {cardPreview} from './native-zoom';
 import {attempt, Cleanup} from './lifecycle';
 
@@ -45,6 +47,7 @@ function holdPreviewWhileMounting(preview: HTMLElement, root: HTMLElement) {
   const wrapper = preview.parentElement;
   const source = '.markdown-source-view.mod-inside-iframe';
   if (!wrapper || root.querySelector(source)) return;
+  const hidden = wrapper.style.display === 'none';
   const win = preview.ownerDocument.defaultView!;
   const observer = new win.MutationObserver(() => {
     if (root.querySelector(source)) release();
@@ -52,73 +55,24 @@ function holdPreviewWhileMounting(preview: HTMLElement, root: HTMLElement) {
   const release = () => {
     win.clearTimeout(fallback);
     observer.disconnect();
+    if (!wrapper.classList.contains('canvas-lod-awaiting-editor')) return;
     wrapper.classList.remove('canvas-lod-awaiting-editor');
+    // Do not hide a preview the host has already restored after a quick exit.
+    if (
+      hidden &&
+      !wrapper.style.display &&
+      wrapper.closest('.canvas-node.is-editing') &&
+      !wrapper.querySelector('iframe.embed-iframe.is-controlled')
+    )
+      wrapper.hide();
   };
   // If a future Canvas version mounts something else, hand painting back
   // to the host instead of leaving old Markdown over a working editor.
   observer.observe(root, {childList: true, subtree: true});
   const fallback = win.setTimeout(release, 250);
   wrapper.classList.add('canvas-lod-awaiting-editor');
+  if (hidden) wrapper.show();
   return release;
-}
-
-/** HyperMD records a continuation's semantic depth on its source indent.
- * Turn each encountered depth into a CSS rule so CodeMirror can recycle
- * rows freely and retain ownership of its DOM, selections and whitespace. */
-function alignListContinuations(root: HTMLElement) {
-  const doc = root.ownerDocument;
-  const win = doc.defaultView;
-  if (
-    !win?.CSSStyleSheet ||
-    !doc.adoptedStyleSheets ||
-    !win.CSS?.supports('selector(:has(*))')
-  )
-    return;
-  const sheet = new win.CSSStyleSheet();
-  const levels = new Set<number>();
-  const indentClass = '.cm-hmd-list-indent';
-  const addLevel = (indent: Element) => {
-    const match = indent.className.match(/\bcm-hmd-list-indent-(\d+)\b/);
-    if (!match) return;
-    const level = Number(match[1]);
-    if (levels.has(level) || level < 1) return;
-    levels.add(level);
-    sheet.insertRule(
-      `.cm-line:has(> .cm-hmd-list-indent-${level}) { --canvas-lod-parent-level: ${level - 1}; }`,
-    );
-  };
-  const scan = (element: Element) => {
-    if (element.matches(indentClass)) addLevel(element);
-    for (const indent of Array.from(element.querySelectorAll(indentClass)))
-      addLevel(indent);
-  };
-  scan(root);
-  const observer = new win.MutationObserver(records => {
-    for (const record of records) {
-      if (record.type === 'attributes') {
-        const el = record.target as Element;
-        if (el.matches(indentClass)) addLevel(el);
-      } else
-        for (const node of Array.from(record.addedNodes))
-          if (node.nodeType === 1) scan(node as Element);
-    }
-  });
-  observer.observe(root, {
-    attributes: true,
-    attributeFilter: ['class'],
-    childList: true,
-    subtree: true,
-  });
-  try {
-    doc.adoptedStyleSheets = [...doc.adoptedStyleSheets, sheet];
-  } catch (error) {
-    observer.disconnect();
-    throw error;
-  }
-  return () => {
-    observer.disconnect();
-    doc.adoptedStyleSheets = doc.adoptedStyleSheets.filter(s => s !== sheet);
-  };
 }
 
 /** Reading cards are styled by CSS. Only an active editor needs a bridge
@@ -253,8 +207,15 @@ export class CardTypography {
       );
       if (dispose) cleanup.add(dispose);
     }
-    const lists = attempt('list alignment', () => alignListContinuations(root));
-    if (lists) cleanup.add(lists);
+    cleanup.add(() => clearRowLayout(root));
+    cleanup.add(() => clearHighlightJoins(root));
+    const stop = attempt('editor rows', () =>
+      watchEditorRows(root, row => {
+        attempt('line layout', () => syncRowLayout(row));
+        attempt('highlight joins', () => syncHighlightJoins(row));
+      }),
+    );
+    if (stop) cleanup.add(stop);
     if (preview) {
       attempt('editor metrics', () => syncEditorTypography(preview, root));
       const release = attempt('editor handoff', () =>

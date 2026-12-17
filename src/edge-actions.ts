@@ -27,7 +27,7 @@ interface Board {
   requestPushHistory: {run(): void};
   requestSave(): void;
   markDirty?(edge: Edge): void;
-  applyHistory?(data: unknown): unknown;
+  applyHistory?: (this: Board, data: unknown) => unknown;
   edgeFrom?: EdgeIndex;
   edgeTo?: EdgeIndex;
 }
@@ -93,10 +93,10 @@ export function reverseArrow(value: unknown, edge: Edge) {
     // A nested path belongs to the physical endpoint, even after reversal.
     delete next.canvasLodFromNodes;
     delete next.canvasLodToNodes;
-    if (before.canvasLodFromNodes !== undefined)
-      next.canvasLodToNodes = before.canvasLodFromNodes;
-    if (before.canvasLodToNodes !== undefined)
-      next.canvasLodFromNodes = before.canvasLodToNodes;
+    const fromPath: unknown = before.canvasLodFromNodes;
+    const toPath: unknown = before.canvasLodToNodes;
+    if (fromPath !== undefined) next.canvasLodToNodes = fromPath;
+    if (toPath !== undefined) next.canvasLodFromNodes = toPath;
   }
   c.requestPushHistory.run();
   try {

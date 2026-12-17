@@ -5,11 +5,13 @@ import {addExcerpt} from './excerpt';
 import {label} from './language';
 import {attempt} from './lifecycle';
 import {installMarginPanel} from './margin-panel';
+import {marginAnchor} from './margin-anchor';
 import {editorHighlight} from './highlight';
 import {selectionPosition, visibleSelection} from './selection-position';
 
 export interface Source {
   id: string;
+  getBBox?(): {minX: number; minY: number; maxX: number; maxY: number};
   nodeEl: HTMLElement;
   isEditing?: boolean;
   child?: {editor?: Editor & {cm?: {state?: {readOnly?: boolean}}}};
@@ -20,7 +22,14 @@ export interface TextBoard {
   nodes: ReadonlyMap<string, Source>;
   canvasEl: HTMLElement;
   wrapperEl: HTMLElement;
-  view?: {file: unknown};
+  view?: {file: unknown; onResize?(): void};
+  panIntoView?(box: {
+    minX: number;
+    minY: number;
+    maxX: number;
+    maxY: number;
+  }): void;
+  requestFrame?(): void;
   deselectAll(): void;
 }
 
@@ -74,7 +83,7 @@ function position(
   const free = selectionPosition(bounds, size, text, obstacles);
   // In a pane too small for both toolbars, yield only while text actions
   // are open. Opacity leaves menu geometry available on the next refresh.
-  bar.classList.toggle('is-crowded', !free);
+  host.classList.toggle('canvas-lod-tools-crowded', !free);
   const pos = free ?? selectionPosition(bounds, size, text, [])!;
   bar.style.left = Math.round(pos.left) + 'px';
   bar.style.top = Math.round(pos.top) + 'px';
@@ -89,16 +98,17 @@ export function installTextTools(canvas: unknown, app?: App) {
     return null;
   const margins = installMarginPanel(board, app);
   let pending = 0;
-  const bar = host.ownerDocument.createElement('div');
-  bar.className = 'canvas-lod-selection-tools';
-  bar.setAttribute('role', 'group');
-  bar.setAttribute('aria-label', label('所选文字', 'Selected text'));
+  const bar = createDiv({
+    cls: 'canvas-lod-selection-tools',
+    attr: {role: 'group', 'aria-label': label('所选文字', 'Selected text')},
+  });
   type Action = 'highlight' | 'excerpt' | 'comment';
   let current:
     {source: Source; editor: Editor; text: string; file: unknown} | undefined;
 
   function hide() {
     current = undefined;
+    host.classList.remove('canvas-lod-tools-crowded');
     bar.remove();
   }
   function apply(action: Action) {
@@ -139,6 +149,16 @@ export function installTextTools(canvas: unknown, app?: App) {
     }
     // Finish the native editor before setting card metadata or taking an
     // undo snapshot. The selection change leaves the current Zen area intact.
+    const anchor =
+      action === 'comment'
+        ? attempt('margin anchor', () =>
+            marginAnchor(
+              editor.getValue(),
+              editor.posToOffset(editor.getCursor('from')),
+              editor.posToOffset(editor.getCursor('to')),
+            ),
+          )
+        : undefined;
     board.deselectAll();
     host.focus({preventScroll: true});
     // Canvas releases its editing flag on the next render.
@@ -153,7 +173,7 @@ export function installTextTools(canvas: unknown, app?: App) {
         source.isEditing
       )
         return;
-      if (action === 'comment') margins.create(source, text.trim());
+      if (action === 'comment') margins.create(source, text.trim(), anchor);
       else if (!addExcerpt(board, source.id, text.trim())) {
         new Notice(
           label(
@@ -171,7 +191,7 @@ export function installTextTools(canvas: unknown, app?: App) {
   for (const [action, icon, name] of [
     ['highlight', 'highlighter', label('切换高亮', 'Toggle highlight')],
     ['excerpt', 'quote', label('摘录为关联卡片', 'Create linked quote card')],
-    ['comment', 'message-square-plus', label('添加边注', 'Add margin note')],
+    ['comment', 'message-square-plus', label('添加评论', 'Comment')],
   ] as const) {
     const button = iconButton(bar, icon, name, () =>
       attempt(action, () => apply(action)),
@@ -333,6 +353,7 @@ export function installTextTools(canvas: unknown, app?: App) {
   return {
     attach,
     mark: margins.mark,
+    comments: margins,
     destroy() {
       hide();
       win.cancelAnimationFrame(pending);

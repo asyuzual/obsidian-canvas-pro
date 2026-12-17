@@ -152,7 +152,6 @@ export class CanvasDrawings {
     this.busy = true;
     const resources = new Cleanup();
     this.pending = resources;
-    const loading = new DrawingLoad(resources);
     let created: TFile | undefined;
     try {
       const c = this.canvas;
@@ -161,12 +160,14 @@ export class CanvasDrawings {
           label('请先解锁当前 Canvas。', 'Unlock this canvas first.'),
         );
       const plugin = drawingPlugin(this.app);
+      const win = this.view.contentEl?.ownerDocument.defaultView;
       if (
         !supportsDrawingEditor(this.app, this.view.leaf) ||
-        !this.view.contentEl?.ownerDocument.defaultView ||
+        !win ||
         typeof this.view.contentEl.createDiv !== 'function'
       )
         throw unsupported();
+      const loading = new DrawingLoad(resources, win);
       if (c.selection.size > 1)
         throw new Error(
           label(
@@ -174,7 +175,7 @@ export class CanvasDrawings {
             'Select one card or click an empty spot on the canvas to draw.',
           ),
         );
-      const node = c.selection.values().next().value as DrawingNode | undefined;
+      const node = c.selection.values().next().value;
       if (
         node &&
         (typeof node.getData !== 'function' ||
@@ -537,7 +538,7 @@ export class CanvasDrawings {
       editor.check();
       if (invalid()) throw notReady();
       if (insert) {
-        node = await insert(editor.check);
+        node = await insert(() => editor.check());
         editor.check();
         if (!node || loading.cancelled || invalid()) throw notReady();
         attempt('Drawing position', place);

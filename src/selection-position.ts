@@ -49,14 +49,24 @@ function clamp(value: number, start: number, end: number) {
   return Math.max(start + inset, Math.min(value, end - inset));
 }
 
+function overlaps(left: number, top: number, {width, height}: Size, r: Rect) {
+  return (
+    left < r.right + gap &&
+    left + width + gap > r.left &&
+    top < r.bottom + gap &&
+    top + height + gap > r.top
+  );
+}
+
 /** Try above, then below the visible selection. In a tight pane, also
  * consider the edges of nearby controls. Never move the native menu. */
 export function selectionPosition(
   viewport: Rect,
-  {width, height}: Size,
+  size: Size,
   text: Rect,
   controls: readonly Rect[],
 ) {
+  const {width, height} = size;
   const xs = [
     (text.left + text.right - width) / 2,
     text.left - width - gap,
@@ -79,16 +89,11 @@ export function selectionPosition(
     const left = clamp(x, viewport.left, viewport.right - width);
     for (const y of ys) {
       const top = clamp(y, viewport.top, viewport.bottom - height);
-      const overlaps = (r: Rect) =>
-        left < r.right + gap &&
-        left + width + gap > r.left &&
-        top < r.bottom + gap &&
-        top + height + gap > r.top;
-      if (controls.some(overlaps)) continue;
+      if (controls.some(r => overlaps(left, top, size, r))) continue;
       // A selection can fill the pane. Prefer covering part of the text
       // to covering the card's Delete button.
       const pos = {left: left - viewport.left, top: top - viewport.top};
-      if (!overlaps(text)) return pos;
+      if (!overlaps(left, top, size, text)) return pos;
       fallback ??= pos;
     }
   }

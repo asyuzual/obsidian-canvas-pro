@@ -3,8 +3,8 @@ import {checkDrawingAPI, DrawingLoad, notReady} from './drawing-load';
 import {drawingCloser} from './drawing-save';
 import type {DrawingView} from './drawing-save';
 import {attempt, Cleanup} from './lifecycle';
-import {WorkspaceSplit} from 'obsidian';
-import type {App, TFile, View, Workspace, WorkspaceLeaf} from 'obsidian';
+import {View, WorkspaceSplit} from 'obsidian';
+import type {App, TFile, Workspace, WorkspaceLeaf} from 'obsidian';
 
 interface EditingView extends View, DrawingView {
   file?: TFile | null;
@@ -45,7 +45,7 @@ export async function mountDrawingEditor(
   host: HTMLElement,
   file: TFile,
   panel: Cleanup,
-  loading = new DrawingLoad(panel),
+  loading = new DrawingLoad(panel, host.win),
 ): Promise<DrawingEditor> {
   loading.check();
   if (editing.has(file))
@@ -73,7 +73,7 @@ export async function mountDrawingEditor(
     resources.add(() => leaf.detach());
     resources.add(() => {
       if (
-        workspace.activeLeaf === leaf &&
+        workspace.getActiveViewOfType(View)?.leaf === leaf &&
         canvasLeaf.view.containerEl.isConnected
       )
         workspace.setActiveLeaf(canvasLeaf, {focus: false});
@@ -111,7 +111,9 @@ export async function mountDrawingEditor(
     while (view.isLoaded === false || !view.excalidrawAPI) {
       loading.check();
       checkView();
-      await loading.wait(new Promise<void>(resolve => setTimeout(resolve, 50)));
+      await loading.wait(
+        new Promise<void>(resolve => host.win.setTimeout(resolve, 50)),
+      );
     }
     loading.check();
     check();

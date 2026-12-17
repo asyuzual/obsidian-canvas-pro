@@ -57,8 +57,7 @@ export function installStickyTool(canvas: unknown, menu?: HTMLElement) {
         const file = board.view?.file;
         const events = new win.AbortController();
         const options = {capture: true, signal: events.signal};
-        const preview = menu.ownerDocument.createElement('div');
-        preview.className = 'canvas-lod-sticky-preview';
+        const preview = createDiv('canvas-lod-sticky-preview');
         preview.style.width = preview.style.height = STICKY_SIZE + 'px';
         drag.add(() => preview.remove());
         drag.add(() => events.abort());

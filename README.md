@@ -11,9 +11,9 @@
 
 ![Canvas Pro — visual notes, annotations and active recall](docs/screenshots/hero.png)
 
-**Latest release · [0.1.2](https://github.com/asyuzual/obsidian-canvas-pro/releases/tag/0.1.2)**
+**Latest release · [0.1.3](https://github.com/asyuzual/obsidian-canvas-pro/releases/tag/0.1.3)**
 
-Write margin notes in Live Preview, highlight code automatically, and reverse an arrow from the existing direction menu. Nested Canvas adds extra checks when moving cards between boards.
+Click an underlined passage to open the new **Comments** sidebar. Highlights have rounded ends and a lemon-yellow fill on dark cards. New pen strokes stay visible across card edges.
 
 ## Features
 
@@ -46,7 +46,7 @@ Finish editing and close other views of the source canvas. Select cards or a gro
 
 - Groups include their contents.
 - Internal edges move with the cards. Crossing edges stay in the parent and connect to the child entry. They keep their original endpoint IDs, direction, labels, and styles.
-- Card ink and margin notes move with their cards. Ink drawn on the board stays there.
+- Card ink and comments move with their cards. Ink drawn on the board stays there.
 
 Canvas Pro checks the selection before moving it and verifies the child file again after saving the parent. **Undo restores the parent and keeps the child file.**
 
@@ -73,7 +73,9 @@ Draw on the canvas or directly on text. Circles and underlines follow the words 
 2. Click the pen, underline **first draft**, and press Esc.
 3. Change the phrase to **first rough draft** or narrow the card. The mark follows the text.
 
-A sketch attached to a card moves with it. Ink between cards stays on the board. Strokes are saved in the Canvas file and sync across open panes. Use the eraser to remove them, or Canvas undo to restore them.
+Start a stroke on a card to make it move with the card. Start on the board to keep it there. New strokes that cross a card edge stay visible and can be erased from either side.
+
+Strokes are saved in the canvas file and sync across open panes. Use Canvas undo to restore an erased stroke.
 
 </details>
 
@@ -120,8 +122,8 @@ Focus on a card and its directly connected notes while the rest of the canvas di
 | --- | --- |
 | **Sticky notes** | Drag colorful notes onto the board. |
 | **Highlights & excerpts** | Highlight text or create a linked quote card. |
-| **Margin notes** | Write Markdown beside a passage with Live Preview. |
-| **Code blocks** | Detect the language and highlight code in cards and margin notes. |
+| **Comments** | Click an underlined passage to read or edit its comment in a side panel. |
+| **Code blocks** | Detect the language and highlight code in cards and comments. |
 | **Reverse arrow** | Flip a one-way arrow while keeping its label, color, and attachment points. |
 | **Transparent cards** | Hide card borders and backgrounds. |
 | **Copy & duplicate** | Reuse cards, annotations, and internal connections across canvases. |
@@ -136,10 +138,17 @@ Focus on a card and its directly connected notes while the rest of the canvas di
 
 **Highlights & excerpts.** Select text while editing a text card, sticky note, or Markdown file card. The highlighter toggles `==` around ordinary text and skips code. On a file card, highlighting edits the linked note. The quotation icon creates a linked snapshot.
 
-**Margin notes.** Select a passage and click the speech bubble. Write lists, links, highlights, or math in Live Preview. Expand a long quote with the chevron. The note stays on this card in the canvas file, even when the card links to a Markdown file.
+Highlights extend slightly past the first and last letters without changing line breaks. Light cards and comments keep your theme’s highlight color.
 
-- Click the checkmark, press `Cmd/Ctrl+Enter`, or click away to save. Press `Esc` to cancel.
-- Click the bubble on the card to reopen your notes. If another pane changed the same note, your draft stays open so you can copy it.
+**Comments.** Your existing margin notes now appear as comments. To add one, select text while editing a card and choose **Comment**. Write Markdown in Live Preview. Changes save automatically to the canvas file, even on cards linked to Markdown files.
+
+- Click an underlined passage to open its comment. Click another to switch. If several comments overlap, choose one from the list.
+- The sidebar stays open as you pan or zoom. In narrow panes it sits below the canvas.
+- Click the speech bubble in the canvas header or run **Toggle comments** to browse all comments. Click a comment’s quote to return to the passage.
+- Press `Esc` in the editor to save and close. To remove a comment, choose **… → Delete comment**.
+- If Canvas Pro can’t locate the original passage, use the card’s speech bubble to find the comment.
+
+If another pane changed the same comment, Canvas Pro keeps your draft open so you can copy it before closing.
 
 **Code blocks.** Leave the language blank after the opening backticks. Canvas Pro detects 13 languages locally and highlights the code without changing your Markdown. If the guess is wrong, choose a language in the block while editing. This adds the language tag and supports undo. Existing tags take priority.
 
@@ -149,7 +158,7 @@ Focus on a card and its directly connected notes while the rest of the canvas di
 
 **Transparent cards.** Select cards and click the dashed square, or use **Hide border and background** / **Restore border and background**. Group outlines and connections stay visible.
 
-**Copy & duplicate.** Finish drawing or editing first. Use **Duplicate** for copies on the same board. Use **Copy card** or the command **Copy selected cards**, then paste with Ctrl/Cmd+V on another canvas in the same vault. Card ink, margin notes, and internal connections travel with the selection. Board ink stays put. File cards and embedded drawings still reference their original files.
+**Copy & duplicate.** Finish drawing or editing first. Use **Duplicate** for copies on the same board. Use **Copy card** or the command **Copy selected cards**, then paste with Ctrl/Cmd+V on another canvas in the same vault. Card ink, comments, and internal connections travel with the selection. Board ink stays put. File cards and embedded drawings still reference their original files.
 
 **Excalidraw.** Enable the optional Excalidraw community plugin. Click the shapes icon with a text or Markdown card selected to embed a drawing inside the card, or clear the selection to create a separate drawing card. Click **Done** to save. Select the drawing card and click the icon to edit it again. If the editor cannot start and a drawing file already exists, check the notification for its location.
 
@@ -178,14 +187,14 @@ Try the [Japanese and French sample boards](docs/examples/languages/README.md) i
 
 ## Privacy & compatibility
 
-Review scheduling runs locally. Ink, margin notes, and nested canvas metadata are stored in local Canvas files. Excalidraw is optional. The interface supports English and Chinese.
+Review scheduling runs locally. Ink, comments, and nested canvas metadata are stored in local Canvas files. Excalidraw is optional. The interface supports English and Chinese.
 
 <details>
 <summary>Technical notes and troubleshooting</summary>
 
 Canvas Pro checks each feature independently. If proportional zoom cannot start, Obsidian uses its default zoom. Copy and Duplicate also work independently. On large boards, ink updates and duplication avoid unnecessary full-board scans.
 
-If Live Preview is unavailable, margin notes remain editable as plain Markdown. Ambiguous or very large code blocks may stay uncolored.
+If Live Preview is unavailable, comments remain editable as plain Markdown. Ambiguous or very large code blocks may stay uncolored.
 
 If something stops working, run **Probe the open canvas** to copy a report with zoom, visible card counts, and feature availability.
 
@@ -221,4 +230,3 @@ Run `npm run dev` to rebuild on save, `npm test` to run the tests, and `npm run 
 Keep the version in `manifest.json`, `package.json`, and the root package in `package-lock.json` in sync. Add the version and its minimum Obsidian version to `versions.json`. Pushing a matching annotated Git tag triggers the release workflow, which tests, builds, and publishes the plugin with the tag message as its release notes.
 
 </details>
-

@@ -8,7 +8,7 @@ interface SyntaxTree {
   iterate(options: {
     from: number;
     to: number;
-    enter(node: {name: string; from: number; to: number}): void;
+    enter(this: void, node: {name: string; from: number; to: number}): void;
   }): void;
 }
 

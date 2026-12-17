@@ -6,17 +6,19 @@ import {parseScale} from './viewport';
 const WIDTH = '--canvas-lod-caret-width';
 const COMPOSING = 'canvas-lod-composing';
 
-function inCard(view: EditorView) {
-  return view.dom.ownerDocument.documentElement.classList.contains(
-    'canvas-lod-sized',
-  );
+function caretSurface(view: EditorView) {
+  const root = view.dom.ownerDocument.documentElement;
+  if (root.classList.contains('canvas-lod-sized'))
+    return view.dom.closest('.markdown-source-view.mod-inside-iframe')
+      ? 'card'
+      : undefined;
+  // The margin editor shares Obsidian's main document with ordinary notes.
+  return view.dom.closest('.canvas-lod-margin-editor') ? 'margin' : undefined;
 }
 
 // Canvas uses the browser caret for the main insertion point. Let CodeMirror
 // measure the same position, including wraps, empty lines and bidi text.
-export function cardCaret(
-  cm = require('@codemirror/view') as typeof import('@codemirror/view'),
-): Extension {
+export function cardCaret(cm: typeof import('@codemirror/view')): Extension {
   if (!cm.layer || !cm.RectangleMarker?.forRange) return [];
   return cm.layer({
     above: true,
@@ -24,24 +26,24 @@ export function cardCaret(
     updateOnDocViewUpdate: false,
     update(update) {
       return (
-        inCard(update.view) &&
         (update.selectionSet ||
           update.docChanged ||
           update.focusChanged ||
           update.viewportChanged ||
-          update.transactions.some(t => t.reconfigured))
+          update.transactions.some(t => t.reconfigured)) &&
+        !!caretSurface(update.view)
       );
     },
     markers(view) {
-      if (!inCard(view) || !view.hasFocus || view.state.readOnly) return [];
+      if (!view.hasFocus || view.state.readOnly) return [];
       const {main, ranges} = view.state.selection;
-      if (
-        !main.empty ||
-        ranges.length !== 1 ||
-        !view.dom.closest('.markdown-source-view.mod-inside-iframe')
-      )
-        return [];
-      // Ordinary Markdown highlights have a light backing even in dark mode.
+      if (!main.empty || ranges.length !== 1) return [];
+      const surface = caretSurface(view);
+      if (!surface) return [];
+      // Margin notes use the theme background even on highlighted text.
+      if (surface === 'margin')
+        return cm.RectangleMarker.forRange(view, 'canvas-lod-caret', main);
+      // Card highlights have a light backing even in dark mode.
       const {node} = view.domAtPos(main.head);
       const el = node.nodeType === 1 ? (node as Element) : node.parentElement;
       const highlighted = el?.closest(
