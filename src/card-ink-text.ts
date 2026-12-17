@@ -21,12 +21,19 @@ export class CardInkText {
     private readonly node: HTMLElement,
     private readonly group: SVGGElement,
     private readonly changed: () => void,
+    private readonly scrolled: (x: number, y: number) => void,
   ) {
     const win = node.ownerDocument.defaultView!;
     this.win = win;
     try {
       const outer = new win.MutationObserver(records => {
-        if (records.some(r => !this.group.ownerSVGElement?.contains(r.target)))
+        if (
+          records.some(
+            r =>
+              !this.group.ownerSVGElement?.contains(r.target) &&
+              !(r.target as Element).closest?.('.canvas-lod-ink-overflow'),
+          )
+        )
           this.schedule();
       });
       this.cleanup.add(() => outer.disconnect());
@@ -82,8 +89,10 @@ export class CardInkText {
   private readonly syncScroll = () => {
     const {scrollLeft = 0, scrollTop = 0} = this.scroller ?? {};
     const transform = `translate(${-scrollLeft},${-scrollTop})`;
-    if (this.group.getAttribute('transform') !== transform)
+    if (this.group.getAttribute('transform') !== transform) {
       this.group.setAttribute('transform', transform);
+      this.scrolled(scrollLeft, scrollTop);
+    }
   };
 
   private detachEditor() {

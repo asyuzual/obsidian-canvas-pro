@@ -91,7 +91,9 @@ export class CanvasInk {
         this.eraser = buttons.eraser;
         this.cleanup.add(() => toolbar.dispose());
       } else toolbar.dispose();
-      this.cleanup.add(() => host.classList.remove('canvas-lod-inking'));
+      this.cleanup.add(() =>
+        host.classList.remove('canvas-lod-inking', 'canvas-lod-erasing'),
+      );
       this.cleanup.add(() => this.resetGesture());
       this.setTool(undefined);
       // Capture on the wrapper's parent so the native priority pointer handler
@@ -183,6 +185,7 @@ export class CanvasInk {
     this.tool = tool;
     const host = this.canvas.wrapperEl;
     host.classList.toggle('canvas-lod-inking', !!tool);
+    host.classList.toggle('canvas-lod-erasing', tool === 'eraser');
     this.pen?.setAttribute('aria-pressed', String(tool === 'pen'));
     this.eraser?.setAttribute('aria-pressed', String(tool === 'eraser'));
     if (this.eraser) this.eraser.hidden = !tool;
@@ -277,7 +280,7 @@ export class CanvasInk {
       if (!this.canvas.readonly && this.gestureFile === this.canvas.view.file) {
         this.sample(e);
         if (this.live?.points.length) {
-          this.layer.captureText(this.live);
+          this.layer.finish(this.live);
           if (!this.store.add(this.live))
             new Notice(
               label(

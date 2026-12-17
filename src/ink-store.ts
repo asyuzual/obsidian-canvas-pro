@@ -12,6 +12,8 @@ export interface InkStroke {
   nodeId?: string;
   points: Point[];
   width: number;
+  /** The pen crossed a card boundary while drawing this stroke. */
+  crossing?: true;
   /** Earlier releases could recognize loops but stored underlines as null. */
   textAnchor?: TextAnchor | null;
   underlineChecked?: true;
@@ -143,6 +145,7 @@ function matchesStroke(entry: JsonRecord, stroke: InkStroke) {
   return (
     isStroke(entry) &&
     entry.width === stroke.width &&
+    entry.crossing === stroke.crossing &&
     (entry.points === stroke.points || sameData(entry.points, stroke.points)) &&
     sameData(
       entry.textAnchor,
@@ -183,6 +186,7 @@ function edit(
     if (!adding) continue;
     const {id, points, width, textAnchor, nodeId} = stroke;
     const added: StoredStroke = {id, points, width};
+    if (stroke.crossing === true) added.crossing = true;
     if (nodeId !== undefined && textAnchor !== undefined)
       added.textAnchor = textAnchor;
     if (added.textAnchor === null) added.underlineChecked = true;

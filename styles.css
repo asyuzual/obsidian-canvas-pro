@@ -397,6 +397,8 @@ html.canvas-lod-sized .mod-inside-iframe.is-live-preview .cm-content {
 }
 
 .canvas-lod-ink-world,
+.canvas-lod-ink-front,
+.canvas-node > .canvas-lod-ink-overflow,
 .canvas-node-container > .canvas-lod-ink-card {
   position: absolute;
   inset: 0;
@@ -409,8 +411,37 @@ html.canvas-lod-sized .mod-inside-iframe.is-live-preview .cm-content {
   pointer-events: none;
 }
 
-.canvas-lod-ink-world {
+.canvas-lod-ink-world,
+.canvas-lod-ink-front,
+.canvas-node > .canvas-lod-ink-overflow {
   overflow: visible;
+}
+
+/* Stay in the transformed canvas stacking context, below its controls. */
+.canvas-lod-ink-front {
+  z-index: 2147483647;
+}
+
+.canvas-node > .canvas-lod-ink-overflow {
+  z-index: var(--layer-cover);
+}
+
+/* Only the eraser can pick the part outside a card. Keep the hit area
+   seven screen pixels either side of the line regardless of zoom. */
+.canvas-lod-ink-hit {
+  display: none;
+  stroke: transparent;
+  stroke-width: 14px;
+  vector-effect: non-scaling-stroke;
+}
+
+.canvas-lod-erasing .canvas-lod-ink-hit {
+  display: initial;
+  pointer-events: stroke;
+}
+
+.canvas-lod-erasing .canvas-lod-ink-overflow path[data-ink-id] {
+  pointer-events: stroke;
 }
 
 .canvas-node-container > .canvas-lod-ink-card {

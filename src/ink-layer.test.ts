@@ -13,6 +13,57 @@ function fixture(scale = 1) {
   let reads = 0;
   let scaleReads = 0;
   let changed: (nodes: HTMLElement[]) => void;
+  // Preserve SVG parenting so a path can move between the two surfaces.
+  class Svg {
+    readonly children = new Set<Svg>();
+    readonly dataset: {inkId?: string} = {};
+    readonly points = {appendItem() {}};
+    parentNode?: Svg;
+    ownerSVGElement?: Svg;
+    className = '';
+    constructor(readonly tag: string) {}
+    get ownerDocument(): unknown {
+      return doc;
+    }
+    get firstChild(): Svg | null {
+      return this.children.values().next().value ?? null;
+    }
+    getAttribute() {
+      return null;
+    }
+    getScreenCTM() {
+      if (this.tag === 'svg') scaleReads++;
+      return {
+        a: scale,
+        d: 1,
+        inverse() {
+          return this;
+        },
+      };
+    }
+    createSVGPoint() {
+      return {
+        matrixTransform() {
+          return this;
+        },
+      };
+    }
+    setAttribute(name: string, value: string) {
+      if (name === 'class') this.className = value;
+    }
+    appendChild(child: Svg) {
+      child.remove();
+      this.children.add(child);
+      child.parentNode = this;
+      child.ownerSVGElement = this.tag === 'svg' ? this : this.ownerSVGElement;
+      return child;
+    }
+    remove() {
+      this.parentNode?.children.delete(this);
+      this.parentNode = undefined;
+    }
+  }
+  const root = new Svg('canvas');
   const doc = {
     defaultView: {
       MutationObserver: class {
@@ -45,43 +96,27 @@ function fixture(scale = 1) {
         bottom: 100,
       }),
     }),
-    createElementNS: (_ns: string, tag: string) => ({
-      get ownerDocument(): unknown {
-        return doc;
-      },
-      dataset: {},
-      setAttribute() {},
-      getAttribute() {
-        return null;
-      },
-      appendChild() {},
-      remove() {},
-      getScreenCTM() {
-        if (tag === 'svg') scaleReads++;
-        return {
-          a: scale,
-          d: 1,
-          inverse() {
-            return this;
-          },
-        };
-      },
-      createSVGPoint() {
-        return {
-          matrixTransform() {
-            return this;
-          },
-        };
-      },
-    }),
+    createElementNS: (_ns: string, tag: string) => new Svg(tag),
   };
   const canvasEl = {
     ownerDocument: doc,
     children,
-    prepend() {},
+    prepend: (svg: Svg) => root.appendChild(svg),
+    appendChild: (svg: Svg) => root.appendChild(svg),
   } as unknown as HTMLElement;
   const nodes = new Map<string, {nodeEl: HTMLElement}>();
-  const layer = new InkLayer({canvasEl, nodes}, () => {});
+  const layer = new InkLayer(
+    {
+      canvasEl,
+      nodes,
+      getIntersectingNodes: () =>
+        children.map(nodeEl => ({
+          nodeEl,
+          getBBox: () => ({minX: -100, minY: -100, maxX: 100, maxY: 100}),
+        })),
+    },
+    () => {},
+  );
 
   const add = (
     id: string,
@@ -110,6 +145,14 @@ function fixture(scale = 1) {
     add,
     layer,
     nodes,
+    surfaces: root.children,
+    ink(surface: 'world' | 'front') {
+      return [...root.children]
+        .filter(svg => svg.className === 'canvas-lod-ink-' + surface)
+        .flatMap(svg =>
+          [...svg.children].flatMap(group => [...group.children]),
+        );
+    },
     [Symbol.dispose]: () => layer.destroy(),
     aim(node: HTMLElement) {
       target = node;
@@ -122,6 +165,74 @@ function fixture(scale = 1) {
     scaleReads: () => scaleReads,
   };
 }
+
+function boardStroke(): InkStroke {
+  return {
+    id: 'line',
+    width: 2,
+    points: [
+      [-150, 0],
+      [150, 0],
+    ],
+  };
+}
+
+void test('a sparse crossing stays in front during preview and after saving', () => {
+  const f = fixture();
+  f.add('card');
+  const stroke = boardStroke();
+  f.layer.preview(stroke);
+  assert.equal(f.ink('front')[0].tag, 'polyline');
+  f.layer.finish(stroke);
+  assert.equal(stroke.crossing, true);
+  assert.equal(stroke.nodeId, undefined);
+  f.layer.preview(null);
+  assert.equal(f.surfaces.size, 1);
+  f.layer.update(undefined, [stroke]);
+  assert.deepEqual(
+    f.ink('front').map(el => el.dataset.inkId),
+    ['line'],
+  );
+  assert.equal(f.ink('world').length, 0);
+  f.layer.destroy();
+  assert.equal(f.surfaces.size, 0);
+});
+
+void test('the eraser reaches front ink over a card but never hidden board ink', () => {
+  for (const count of [1, 32]) {
+    using f = fixture();
+    f.aim(f.add('card'));
+    const front = boardStroke();
+    f.layer.finish(front);
+    const hidden = Array.from({length: count}, (_, i) => ({
+      ...boardStroke(),
+      id: String(i),
+    }));
+    f.layer.show([front, ...hidden]);
+    assert.equal(f.layer.hit(0, 0), front);
+    f.layer.update(undefined, hidden);
+    assert.equal(f.layer.hit(0, 0), undefined);
+    assert.equal(f.ink('world').length, count);
+    assert.equal(f.surfaces.size, 1);
+  }
+});
+
+void test('undo moves the same path back to the ordinary board layer', () => {
+  using f = fixture();
+  f.aim(f.add('card'));
+  const original = boardStroke();
+  const crossing = {...original, crossing: true as const};
+  f.layer.show([crossing]);
+  const path = f.ink('front')[0];
+  assert.ok(path);
+  f.layer.show([original]);
+  assert.equal(f.ink('world')[0], path);
+  assert.equal(f.surfaces.size, 1);
+  assert.equal(f.layer.hit(0, 0), undefined);
+  f.layer.show([crossing]);
+  assert.equal(f.ink('front')[0], path);
+  assert.equal(f.layer.hit(0, 0), crossing);
+});
 
 void test('a sweep across unmarked cards has linear owner lookups and no scale reads', () =>
   check(

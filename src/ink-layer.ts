@@ -1,6 +1,8 @@
 import {attempt, Cleanup} from './lifecycle';
 import type {InkStroke} from './ink-store';
 import {CardInkText} from './card-ink-text';
+import {crossesCard} from './ink-boundary';
+import type {InkBounds} from './ink-boundary';
 import {cardPreview} from './native-zoom';
 import {isTextAnchor} from './text-anchor';
 import type {CardTextLayout, TextAnchor, Point} from './text-anchor';
@@ -14,9 +16,29 @@ type Anchor = string | undefined;
 export interface InkCanvas {
   canvasEl: HTMLElement;
   nodes: ReadonlyMap<string, {nodeEl: HTMLElement}>;
+  getIntersectingNodes?(box: InkBounds): Iterable<{
+    getBBox(): InkBounds;
+    nodeEl?: HTMLElement;
+  }>;
 }
 
 const NS = 'http://www.w3.org/2000/svg';
+
+function bounds(contours: Point[][]): InkBounds {
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const points of contours) {
+    for (const [x, y] of points) {
+      minX = Math.min(minX, x);
+      maxX = Math.max(maxX, x);
+      minY = Math.min(minY, y);
+      maxY = Math.max(maxY, y);
+    }
+  }
+  return {minX, maxX, minY, maxY};
+}
 
 function pathData(points: readonly Point[]): string {
   if (!points.length) return '';
@@ -26,6 +48,12 @@ function pathData(points: readonly Point[]): string {
 /** Each surface shares its native parent's pan, zoom, stacking and clipping. */
 class Surface {
   private grid?: Grid | null;
+  protected foreground?: SVGGElement;
+  protected readonly overflow = new Map<
+    SVGPathElement,
+    {target: SVGPathElement; box: InkBounds}
+  >();
+  hasCrossing = false;
   readonly svg: SVGSVGElement;
   readonly group: SVGGElement;
   private readonly paths = new Map<
@@ -33,7 +61,10 @@ class Surface {
     {el: SVGPathElement; stroke: InkStroke; contours: Point[][]}
   >();
 
-  constructor(parent: HTMLElement, world: boolean) {
+  constructor(
+    private readonly parent: HTMLElement,
+    private readonly world: boolean,
+  ) {
     const doc = parent.ownerDocument;
     this.svg = doc.createElementNS(NS, 'svg');
     this.svg.setAttribute(
@@ -45,6 +76,46 @@ class Surface {
     this.svg.appendChild(this.group);
     if (world) parent.prepend(this.svg);
     else parent.appendChild(this.svg);
+  }
+
+  // Leave the normal surface clipped. A second SVG shares
+  // its coordinates but sits outside the card's paint containment, or above
+  // the cards for a board stroke. Each gesture still owns just one path.
+  front(): SVGGElement {
+    if (this.foreground) return this.foreground;
+    const host = this.world ? this.parent : this.parent.parentElement;
+    if (!host) return this.group;
+    const svg = this.svg.ownerDocument.createElementNS(NS, 'svg');
+    svg.setAttribute(
+      'class',
+      this.world ? 'canvas-lod-ink-front' : 'canvas-lod-ink-overflow',
+    );
+    svg.setAttribute('aria-hidden', 'true');
+    this.foreground = svg.appendChild(
+      svg.ownerDocument.createElementNS(NS, 'g'),
+    );
+    host.appendChild(svg);
+    this.alignFront();
+    return this.foreground;
+  }
+
+  protected alignFront() {
+    const front = this.foreground;
+    const svg = front?.ownerSVGElement;
+    if (!front || !svg || this.world) return;
+    // The card's original SVG starts just inside its themed border.
+    const left = this.parent.offsetLeft + this.parent.clientLeft;
+    const top = this.parent.offsetTop + this.parent.clientTop;
+    svg.style.left = left + 'px';
+    svg.style.top = top + 'px';
+    front.setAttribute('transform', this.group.getAttribute('transform') ?? '');
+  }
+
+  releaseFront() {
+    if (this.foreground && !this.foreground.firstChild) {
+      this.foreground.ownerSVGElement?.remove();
+      this.foreground = undefined;
+    }
   }
 
   point(x: number, y: number): Point | null {
@@ -67,14 +138,17 @@ class Surface {
     project?: (stroke: InkStroke, previous?: Point[][]) => Point[][],
   ) {
     this.grid = undefined;
+    this.hasCrossing = false;
     const ids = new Set<string>();
     for (const stroke of strokes) {
+      if (stroke.crossing === true) this.hasCrossing = true;
       ids.add(stroke.id);
       const old = this.paths.get(stroke.id);
       if (
         old &&
         old.stroke.points === stroke.points &&
         old.stroke.textAnchor === stroke.textAnchor &&
+        old.stroke.crossing === stroke.crossing &&
         !reflow &&
         old.stroke.width === stroke.width
       )
@@ -86,18 +160,40 @@ class Surface {
       const d = contours.map(pathData).join(' ');
       if (d !== el.getAttribute('d')) el.setAttribute('d', d);
       el.setAttribute('stroke-width', String(stroke.width));
-      if (!old) {
-        el.dataset.inkId = stroke.id;
-        this.group.appendChild(el);
-      }
+      if (!old) el.dataset.inkId = stroke.id;
+      const group = stroke.crossing === true ? this.front() : this.group;
+      if (el.parentNode !== group) group.appendChild(el);
+      if (!this.world && stroke.crossing === true) {
+        // Let native hit testing find the owner in stacking order, even
+        // outside the card. No walk over annotated cards on pointermove.
+        const target =
+          this.overflow.get(el)?.target ??
+          el.ownerDocument.createElementNS(NS, 'path');
+        if (!target.parentNode) {
+          target.setAttribute('class', 'canvas-lod-ink-hit');
+          group.appendChild(target);
+        }
+        if (target.getAttribute('d') !== d) target.setAttribute('d', d);
+        this.overflow.set(el, {target, box: bounds(contours)});
+      } else if (this.overflow.size) this.removeTarget(el);
       this.paths.set(stroke.id, {el, stroke, contours});
     }
     for (const [id, {el}] of this.paths) {
       if (!ids.has(id)) {
+        this.removeTarget(el);
         el.remove();
         this.paths.delete(id);
       }
     }
+    this.releaseFront();
+  }
+
+  private removeTarget(el: SVGPathElement) {
+    const entry = this.overflow.get(el);
+    if (!entry) return;
+    entry.target.remove();
+    el.style.removeProperty('display');
+    this.overflow.delete(el);
   }
 
   // Index actual rendered contours, including text reflow. Expand each box
@@ -107,18 +203,12 @@ class Surface {
     for (const stroke of strokes) {
       const contours = this.paths.get(stroke.id)?.contours;
       if (!contours?.length) continue;
-      let left = Infinity;
-      let right = -Infinity;
-      let top = Infinity;
-      let bottom = -Infinity;
-      for (const points of contours) {
-        for (const [x, y] of points) {
-          left = Math.min(left, x);
-          right = Math.max(right, x);
-          top = Math.min(top, y);
-          bottom = Math.max(bottom, y);
-        }
-      }
+      const {
+        minX: left,
+        maxX: right,
+        minY: top,
+        maxY: bottom,
+      } = bounds(contours);
       // One extra unit covers floating point rounding on normal canvas coordinates.
       const pad = MARGIN + stroke.width / 2 + 1;
       const x0 = Math.floor((left - pad) / CELL);
@@ -150,23 +240,36 @@ class Surface {
         strokes = this.grid.get(key) ?? [];
       }
     }
+    // Prefer visible foreground ink, then the newest ordinary stroke.
+    let below: InkStroke | undefined;
     for (let i = strokes.length - 1; i >= 0; i--) {
       const stroke = strokes[i];
-      const contours = this.paths.get(stroke.id)?.contours;
+      const front = stroke.crossing === true;
+      if (below && !front) continue;
+      const path = this.paths.get(stroke.id);
+      if (!path || (front && !this.world && path.el.style.display === 'none'))
+        continue;
       if (
-        contours?.some(points => near(points, at, tolerance + stroke.width / 2))
-      )
-        return stroke;
+        path.contours.some(points =>
+          near(points, at, tolerance + stroke.width / 2),
+        )
+      ) {
+        if (front || !this.hasCrossing) return stroke;
+        below = stroke;
+      }
     }
-    return undefined;
+    return below;
   }
 
   destroy() {
+    this.foreground?.ownerSVGElement?.remove();
     this.svg.remove();
   }
 }
 
 class CardSurface extends Surface {
+  private scrollX = 0;
+  private scrollY = 0;
   private readonly text?: CardInkText;
   private readonly cleanup = new Cleanup();
   private strokes: readonly InkStroke[] = [];
@@ -184,7 +287,13 @@ class CardSurface extends Surface {
       // A change to the preview/editor DOM should not disable freehand ink.
       this.text = attempt(
         'ink text layout',
-        () => new CardInkText(node, this.group, () => this.render(true)),
+        () =>
+          new CardInkText(
+            node,
+            this.group,
+            () => this.render(true),
+            (x, y) => this.scrollFront(x, y),
+          ),
       );
       if (this.text) {
         this.cleanup.add(() => this.text?.destroy());
@@ -201,6 +310,50 @@ class CardSurface extends Surface {
 
   capture(points: Point[]) {
     return this.text?.layout()?.capture(points);
+  }
+
+  // Keep a crossing visible as a whole until it leaves the text viewport.
+  // An offscreen annotation must not float on the surrounding canvas.
+  private scrollFront(x: number, y: number) {
+    this.scrollX = x;
+    this.scrollY = y;
+    if (!this.foreground) return;
+    this.foreground.setAttribute(
+      'transform',
+      this.group.getAttribute('transform') ?? '',
+    );
+    if (!this.overflow.size) return;
+    const right = x + this.svg.clientWidth;
+    const bottom = y + this.svg.clientHeight;
+    for (const [el, {box, target}] of this.overflow) {
+      const visible =
+        box.maxX >= x &&
+        box.maxY >= y &&
+        box.minX <= right &&
+        box.minY <= bottom;
+      const display = visible ? '' : 'none';
+      if (el.style.display !== display) {
+        el.style.display = display;
+        target.style.display = display;
+      }
+    }
+  }
+
+  crossesEdge(stroke: InkStroke) {
+    const m = this.group.getScreenCTM();
+    if (!m) return false;
+    const rect = this.svg.getBoundingClientRect();
+    const radius = (stroke.width * Math.abs(m.a)) / 2;
+    return stroke.points.some(([x, y]) => {
+      const u = m.a * x + m.c * y + m.e;
+      const v = m.b * x + m.d * y + m.f;
+      return (
+        u < rect.left + radius ||
+        u > rect.right - radius ||
+        v < rect.top + radius ||
+        v > rect.bottom - radius
+      );
+    });
   }
 
   override show(strokes: readonly InkStroke[]) {
@@ -245,6 +398,7 @@ class CardSurface extends Surface {
   }
 
   private render(reflow: boolean) {
+    if (reflow) this.alignFront();
     let layout: CardTextLayout | undefined;
     let measured = false;
     if (reflow) this.hasDeferred = false;
@@ -276,6 +430,7 @@ class CardSurface extends Surface {
       } else this.hasDeferred = true;
       return [stroke.points];
     });
+    if (this.overflow.size) this.scrollFront(this.scrollX, this.scrollY);
     if (this.checked.size) this.bind(this.checked);
   }
 
@@ -412,13 +567,59 @@ export class InkLayer {
     return this.surface(id)?.point(x, y) ?? null;
   }
 
-  captureText(stroke: InkStroke) {
-    if (stroke.nodeId === undefined) return;
+  // Compatibility path for hosts without the native spatial index. Only
+  // consult mounted cards, once at pen-up, in the board's coordinate space.
+  private *mountedCards(box: InkBounds) {
+    const m = this.world.group.getScreenCTM();
+    if (!m?.a || !m.d) return;
+    for (const node of Array.from(
+      this.canvas.canvasEl.querySelectorAll<HTMLElement>(
+        ':scope > .canvas-node:not(.canvas-node-group)',
+      ),
+    )) {
+      const rect = node.getBoundingClientRect();
+      const minX = (rect.left - m.e) / m.a;
+      const maxX = (rect.right - m.e) / m.a;
+      const minY = (rect.top - m.f) / m.d;
+      const maxY = (rect.bottom - m.f) / m.d;
+      if (
+        minX <= box.maxX &&
+        minY <= box.maxY &&
+        maxX >= box.minX &&
+        maxY >= box.minY
+      )
+        yield {getBBox: () => ({minX, minY, maxX, maxY})};
+    }
+  }
+
+  finish(stroke: InkStroke) {
+    if (stroke.nodeId === undefined) {
+      const crossing = attempt('board ink bounds', () => {
+        const query = this.canvas.getIntersectingNodes;
+        if (!query) return;
+        return crossesCard(stroke.points, stroke.width, box =>
+          query.call(this.canvas, box),
+        );
+      });
+      // A host without a spatial index can still resolve rendered cards.
+      if (
+        crossing ??
+        attempt('mounted ink bounds', () =>
+          crossesCard(stroke.points, stroke.width, box =>
+            this.mountedCards(box),
+          ),
+        )
+      )
+        stroke.crossing = true;
+      return;
+    }
     const surface = this.surface(stroke.nodeId);
     stroke.textAnchor =
       surface instanceof CardSurface
         ? (surface.capture(stroke.points) ?? null)
         : null;
+    if (surface instanceof CardSurface && surface.crossesEdge(stroke))
+      stroke.crossing = true;
   }
 
   show(strokes: readonly InkStroke[]) {
@@ -476,6 +677,8 @@ export class InkLayer {
     ) {
       const id = this.live?.stroke.nodeId;
       this.live?.el.remove();
+      if (this.live)
+        (id === undefined ? this.world : this.cards.get(id))?.releaseFront();
       this.live = null;
       if (id !== undefined && !this.groups.has(id)) {
         this.cards.get(id)?.destroy();
@@ -492,8 +695,8 @@ export class InkLayer {
       this.live = {el, stroke, count: 0};
     }
     const live = this.live;
-    if (live.el.parentNode !== surface.group)
-      surface.group.appendChild(live.el);
+    const front = surface.front();
+    if (live.el.parentNode !== front) front.appendChild(live.el);
     // SVGPointList lets a long drag append only its new samples.
     for (; live.count < stroke.points.length; live.count++) {
       const p = surface.svg.createSVGPoint();
@@ -535,15 +738,26 @@ export class InkLayer {
 
   hit(x: number, y: number, tolerancePx = 7): InkStroke | undefined {
     const world = this.groups.get(undefined);
-    if (world && world.length >= 32 && this.groups.size === 1) {
-      // No card ink. A world miss is final, but never erase through a card.
+    let boardHit: InkStroke | undefined;
+    if (
+      world &&
+      (this.world.hasCrossing || (world.length >= 32 && this.groups.size === 1))
+    ) {
       const p = this.world.point(x, y);
-      const hit = p && this.world.hit(world, p, tolerancePx / this.scale);
-      if (!hit || (this.mayCover(x, y) && this.anchor(x, y) !== undefined))
-        return;
-      return hit;
+      if (p) boardHit = this.world.hit(world, p, tolerancePx / this.scale);
+      if (boardHit?.crossing === true) return boardHit;
+      if (this.groups.size === 1) {
+        // No card ink. A world miss is final, but never erase through a card.
+        if (
+          !boardHit ||
+          (this.mayCover(x, y) && this.anchor(x, y) !== undefined)
+        )
+          return;
+        return boardHit;
+      }
     }
     const id = this.anchor(x, y);
+    if (id === undefined && this.world.hasCrossing) return boardHit;
     const strokes = this.groups.get(id);
     if (!strokes) return;
     const surface = this.surface(id);

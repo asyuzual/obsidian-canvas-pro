@@ -261,6 +261,33 @@ void test('card round trips preserve text, anchors, custom fields, duplicates an
     ),
   ));
 
+void test('board and card crossings round trip without rewriting older strokes', () => {
+  const old: InkStroke = {id: 'old', width: 2, points: [[1, 2]]};
+  const crossing: InkStroke = {...old, id: 'new', crossing: true};
+  const original = ink(old);
+  using p = pane({}, original);
+  const card = p.card('card', original);
+  assert.ok(p.store.add(crossing));
+  assert.ok(p.store.add({...crossing, nodeId: 'card', textAnchor: quote}));
+  const saved = structuredClone(p.canvas.data);
+  const savedCard = structuredClone(card.getData());
+  assert.deepEqual(saved, ink(old, crossing));
+  assert.deepEqual(savedCard, {
+    id: 'card',
+    ...ink(old, {...crossing, textAnchor: quote}),
+  });
+  using reopened = pane({}, saved);
+  reopened.card('card', savedCard);
+  assert.deepEqual(reopened.store.strokes(), [
+    old,
+    crossing,
+    {...old, nodeId: 'card'},
+    {...crossing, nodeId: 'card', textAnchor: quote},
+  ]);
+  assert.deepEqual(original, ink(old));
+  assert.ok(!('crossing' in old));
+});
+
 void test('one migration upgrades only surviving legacy strokes on both sides of the undo cursor', () =>
   check(
     fc.property(
@@ -667,13 +694,21 @@ void test('undoing an erasure restores the earlier addition still queued in a lo
 });
 
 void test('queued erasing cannot delete another stroke with the same ID or redo a reverted erasure', () => {
-  for (const change of ['source undo', 'target updated', 'source reload']) {
+  for (const change of [
+    'source undo',
+    'target updated',
+    'target crossing',
+    'source reload',
+  ]) {
     const file = {};
     using source = pane(file);
     using peer = pane(file);
     const nodeId = 'card';
     const stroke: InkStroke = {id: 'a', width: 1, points: [[0, 0]]};
-    const updated: InkStroke = {...stroke, width: 2};
+    const updated: InkStroke =
+      change === 'target crossing'
+        ? {...stroke, crossing: true}
+        : {...stroke, width: 2};
     source.card(nodeId, ink(stroke));
     const target = peer.card(nodeId, ink(stroke));
     target.isEditing = true;
@@ -682,7 +717,7 @@ void test('queued erasing cannot delete another stroke with the same ID or redo 
       source.canvas.importData({nodes: [{id: nodeId, ...ink(stroke)}]}, true);
     if (change === 'source reload')
       source.canvas.importData({nodes: [{id: nodeId}]}, true);
-    if (change === 'target updated')
+    if (change === 'target updated' || change === 'target crossing')
       target.setData({id: nodeId, text: 'new', ...ink(updated)});
     source.store.destroy();
     target.isEditing = false;
