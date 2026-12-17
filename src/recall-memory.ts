@@ -2,6 +2,7 @@ import {createHash} from 'node:crypto';
 import type {Plugin} from 'obsidian';
 import {createEmptyCard, fsrs, Rating, S_MAX, S_MIN, State} from 'ts-fsrs';
 import type {Card} from 'ts-fsrs';
+import {sameData} from './json-data';
 
 const FIELD = 'canvasLodRecallV1';
 const KEY = /^[0-9a-f]{64}$/;
@@ -91,13 +92,21 @@ export class RecallMemory {
     return {data, progress};
   }
 
-  load(): Promise<void> {
-    this.pending = this.pending
+  load(): Promise<boolean> {
+    const read = this.pending
       .then(async () => {
         this.progress = (await this.read()).progress;
+        return true;
       })
-      .catch(() => {});
-    return this.pending;
+      .catch(() => false);
+    this.pending = read.then(() => {});
+    return read;
+  }
+
+  // null is a previously unseen prompt. An omitted snapshot means manual review.
+  snapshot(key: string): Readonly<Progress> | null {
+    const item = this.progress[key];
+    return item ? {...item} : null;
   }
 
   due(key: string): boolean {
@@ -106,7 +115,11 @@ export class RecallMemory {
 
   /** Serialize read/modify/write across all open canvases. Publish an
    * answer only after save succeeds so a failed write can be retried. */
-  grade(key: string, remembered: boolean): Promise<boolean> {
+  grade(
+    key: string,
+    remembered: boolean,
+    expected?: Readonly<Progress> | null,
+  ): Promise<boolean | 'stale'> {
     if (
       typeof remembered !== 'boolean' ||
       !KEY.test(key) ||
@@ -118,7 +131,15 @@ export class RecallMemory {
       .then(async () => {
         const {data, progress} = await this.read();
         const now = this.now();
-        const previous = progress[key] ?? createEmptyCard(now);
+        const current = progress[key];
+        if (
+          expected !== undefined &&
+          ((current?.due ?? 0) > now || !sameData(expected, current ?? null))
+        ) {
+          this.progress = progress;
+          return 'stale' as const;
+        }
+        const previous = current ?? createEmptyCard(now);
         const rating = remembered ? Rating.Good : Rating.Again;
         const {card} = scheduler.next(previous, now, rating);
         const updated = {

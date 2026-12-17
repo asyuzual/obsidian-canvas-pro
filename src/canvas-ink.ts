@@ -98,6 +98,9 @@ export class CanvasInk {
       // runs only for gestures left to Canvas.
       const parent = host.parentElement!;
       const capture = {capture: true, signal: events.signal};
+      const invalidate = () => this.store.invalidatePeerSnapshot();
+      for (const event of ['pointerdown', 'focusin', 'input'])
+        host.addEventListener(event, invalidate, capture);
       parent.addEventListener('pointerdown', this.down, capture);
       parent.addEventListener('pointermove', this.move, capture);
       parent.addEventListener('pointerup', this.up, capture);

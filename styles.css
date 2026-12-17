@@ -15,6 +15,51 @@ body > .canvas-lod-font-probe {
    resolved font size there, including with a custom Obsidian text size. */
 html.canvas-lod-sized .markdown-source-view.mod-inside-iframe {
   font-size: var(--canvas-lod-reading-size, calc(var(--font-preferred-size) * 1.125));
+  --canvas-lod-caret-on-light: #095bd8;
+  --canvas-lod-caret-color: var(--canvas-lod-caret-on-light);
+  --caret-color: var(--canvas-lod-caret-color);
+}
+
+html.canvas-lod-sized:not(.canvas-lod-sticky) .theme-dark .markdown-source-view.mod-inside-iframe,
+html.canvas-lod-sized.canvas-lod-borderless .theme-dark .markdown-source-view.mod-inside-iframe {
+  --canvas-lod-caret-color: #55e5ff;
+}
+
+/* The browser caret stays available during composition. CodeMirror keeps
+   this marker outside editable lines and scrolls it with the text. */
+.canvas-lod-caret-layer {
+  pointer-events: none;
+  visibility: hidden;
+}
+
+html.canvas-lod-sized:not(.canvas-lod-composing) .mod-inside-iframe:not(.mod-image-selected) .cm-editor.cm-focused > .cm-scroller:not(.cm-vimMode) > .canvas-lod-caret-layer {
+  visibility: visible;
+}
+
+/* Animate the persistent layer once on focus. Moving the insertion point,
+   zooming or rebuilding a marker during composition won't restart it. */
+@media (prefers-reduced-motion: no-preference) {
+  html.canvas-lod-sized .mod-inside-iframe .cm-editor.cm-focused > .cm-scroller > .canvas-lod-caret-layer {
+    opacity: .87;
+    animation: canvas-lod-caret-settle 180ms ease-out 650ms backwards;
+  }
+}
+
+@keyframes canvas-lod-caret-settle {
+  from { opacity: 1; }
+}
+
+.canvas-lod-caret {
+  position: absolute;
+  width: var(--canvas-lod-caret-width, 3px);
+  transform: translateX(-50%);
+  border-radius: 99px;
+  color: var(--canvas-lod-caret-color);
+  background: currentColor;
+}
+
+.canvas-lod-caret-on-light {
+  color: var(--canvas-lod-caret-on-light);
 }
 
 /* Reading mode collapses paragraph margins. Live Preview uses editable
@@ -692,37 +737,109 @@ html.canvas-lod-sized.canvas-lod-sticky:not(.canvas-lod-borderless) > body {
 }
 
 .canvas-lod-margin-panel {
-  width: min(256px, calc(100% - 16px));
+  width: min(330px, calc(100% - 16px));
+  box-sizing: border-box;
   padding: 12px;
   max-height: calc(100% - 16px);
   overflow-y: auto;
 
+  .canvas-lod-margin-head {
+    display: flex;
+    align-items: flex-start;
+    gap: 4px;
+    margin-bottom: 10px;
+
+    > button {
+      flex: none;
+      --icon-size: 15px;
+      padding: 3px;
+    }
+    > button[hidden] { display: none; }
+    > button[aria-expanded="true"] svg { transform: rotate(180deg); }
+  }
+
   .canvas-lod-margin-quote {
+    flex: 1;
+    min-width: 0;
     border-inline-start: 2px solid var(--interactive-accent);
     padding-inline-start: 9px;
-    font-size: var(--font-ui-small);
+    font-size: 12px;
+    line-height: 1.5;
     color: var(--text-muted);
     white-space: pre-wrap;
     overflow-wrap: anywhere;
-    max-height: 5em;
-    overflow: auto;
-    margin-bottom: 10px;
+    user-select: text;
+    max-height: 3em;
+    overflow: hidden;
+
+    &.is-expanded {
+      max-height: min(15em, 24vh);
+      overflow: auto;
+    }
   }
 
-  textarea {
+  > textarea, > .canvas-lod-margin-editor {
+    --font-text-size: 13px;
+    --font-preferred-size: 13px;
+    --line-height-normal: 1.5;
+    --file-margins: 0px;
+    --code-background: var(--background-primary);
+    font-size: 13px;
+    line-height: 1.5;
+    border-radius: var(--radius-s);
+    width: 100%;
+    background: var(--background-secondary);
+    user-select: text;
+  }
+
+  > textarea {
     border: 0;
     box-shadow: none;
-    width: 100%;
+    display: block;
     resize: vertical;
-    background: var(--background-secondary);
-    font-size: var(--font-ui-medium);
-    user-select: text;
+    field-sizing: content;
+    min-height: 8.5em;
+    max-height: min(40vh, 27em);
+  }
+
+  .canvas-lod-margin-editor {
+    overflow: hidden;
+
+    > .markdown-embed-content,
+    > .markdown-embed-content > .markdown-source-view.mod-cm6 {
+      height: auto;
+      font-size: inherit;
+    }
+
+    > .markdown-embed-content > .markdown-preview-view,
+    > .markdown-embed-content > .markdown-source-view.mod-cm6 > .cm-editor > .cm-scroller {
+      max-height: min(40vh, 27em);
+      padding: 7px 10px;
+      font-size: inherit;
+      scrollbar-gutter: auto;
+      overscroll-behavior: contain;
+      line-height: 1.5;
+    }
+
+    > .markdown-embed-content > .markdown-preview-view {
+      height: auto;
+      user-select: text;
+      .task-list-item-checkbox { pointer-events: none; }
+    }
+
+    > .markdown-embed-content > .markdown-source-view.mod-cm6 > .cm-editor {
+      flex: 1 1 auto;
+      > .cm-scroller > .cm-sizer > .cm-contentContainer > .cm-content {
+        min-height: 7.5em;
+      }
+    }
   }
 
   .canvas-lod-margin-actions {
     width: 100%;
     padding: 6px 0 0;
     justify-content: flex-end;
+    flex-wrap: wrap;
 
     [data-cif-margin="save"] {
       color: var(--text-on-accent);
@@ -730,6 +847,12 @@ html.canvas-lod-sized.canvas-lod-sticky:not(.canvas-lod-borderless) > body {
     }
 
     [data-cif-margin="delete"] { margin-inline-end: auto; }
+  }
+
+  .canvas-lod-margin-count {
+    font-size: var(--font-ui-smaller);
+    color: var(--text-muted);
+    margin-inline: 4px auto;
   }
 }
 
@@ -914,3 +1037,45 @@ html.canvas-lod-sized.canvas-lod-sticky:not(.canvas-lod-borderless) > body {
 }
 .canvas-wrapper.canvas-lod-inking .canvas-lod-nested-tool { display: none; }
 .canvas-wrapper.mod-readonly .canvas-lod-child-error button { display: none; }
+
+/* Keep automatic highlighting scoped to the plugin's own token spans.
+   Use the same theme variables in reading view and the two editors. */
+.canvas-lod-code-keyword { color: var(--code-keyword); }
+.canvas-lod-code-string { color: var(--code-string); }
+.canvas-lod-code-number { color: var(--code-value); }
+.canvas-lod-code-comment { color: var(--code-comment); }
+.canvas-lod-code-function { color: var(--code-function); }
+.canvas-lod-code-operator { color: var(--code-operator); }
+.canvas-lod-code-builtin { color: var(--code-important); }
+.canvas-lod-code-property { color: var(--code-property); }
+
+.cm-line.HyperMD-codeblock-begin:has(.canvas-lod-code-picker) {
+  min-height: 26px;
+
+  .code-block-flair {
+    top: 2px;
+    height: 22px;
+    padding-block: 2px;
+  }
+}
+
+.cm-editor select.canvas-lod-code-picker {
+  position: absolute;
+  top: 2px;
+  right: 40px;
+  max-width: calc(100% - 94px);
+  height: 22px;
+  font: 11px var(--font-interface);
+  padding: 0 18px 0 5px;
+  color: var(--text-muted);
+  background-color: var(--code-background);
+  border: none;
+  box-shadow: none;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.cm-editor select.canvas-lod-code-picker:is(:hover,:focus-visible) {
+  color: var(--text-normal);
+  background-color: var(--background-modifier-hover);
+}

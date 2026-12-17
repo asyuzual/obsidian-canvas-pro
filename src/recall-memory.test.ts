@@ -165,3 +165,61 @@ void test('a malformed record cannot hide a prompt or poison the next review', a
     assert.deepEqual(host.records()[key], valid);
   }
 });
+
+void test('smart review reloads progress and skips a prompt graded by another instance', async () => {
+  const key = recallKey('a', 'b', 'c', 0);
+  const host = storage();
+  const now = Date.UTC(2026, 0, 1);
+  const local = new RecallMemory(host, () => now);
+  const peer = new RecallMemory(host, () => now);
+  assert.equal(await local.load(), true);
+  const question = local.snapshot(key);
+  assert.equal(question, null);
+  assert.equal(await peer.grade(key, true), true);
+  const saved = structuredClone(host.disk);
+  assert.equal(await local.grade(key, false, question), 'stale');
+  assert.equal(local.due(key), false);
+  assert.deepEqual(host.disk, saved);
+  assert.equal(host.writes, 1);
+  assert.equal(await local.grade(key, false, local.snapshot(key)), 'stale');
+  assert.equal(host.writes, 1);
+  // An explicitly requested manual round can still reschedule early.
+  assert.equal(await local.grade(key, false), true);
+  assert.equal(host.writes, 2);
+});
+
+void test('even an already due replacement needs a fresh question before smart grading', async () => {
+  const key = recallKey('a', 'b', 'c', 0);
+  const host = storage();
+  let now = Date.UTC(2026, 0, 1);
+  const local = new RecallMemory(host, () => now);
+  const peer = new RecallMemory(host, () => now);
+  await local.grade(key, false);
+  now += 600000;
+  const old = local.snapshot(key);
+  assert.equal(local.due(key), true);
+  await peer.grade(key, false);
+  assert.equal(await local.load(), true);
+  assert.equal(local.due(key), false);
+  now += 600000;
+  assert.equal(local.due(key), true);
+  assert.equal(await local.grade(key, true, old), 'stale');
+  assert.equal(host.writes, 2);
+  assert.equal(await local.grade(key, true, local.snapshot(key)), true);
+  assert.equal(host.writes, 3);
+});
+
+void test('refresh queues behind pending grades and reports unreadable progress', async () => {
+  const key = recallKey('a', 'b', 'c', 0);
+  const host = storage();
+  const memory = new RecallMemory(host);
+  const grade = memory.grade(key, true, null);
+  assert.equal(await memory.load(), true);
+  assert.ok(await grade);
+  assert.equal(memory.due(key), false);
+  host.readable = false;
+  assert.equal(await memory.load(), false);
+  assert.equal(host.writes, 1);
+  host.readable = true;
+  assert.equal(await memory.load(), true);
+});

@@ -3,6 +3,8 @@ import type {App, TAbstractFile} from 'obsidian';
 import type {AllCanvasNodeData} from 'obsidian/canvas';
 import type {NativeCard, NestedBoard} from './nested-board';
 import {entryFor} from './nested-board';
+import {PreviewFiles} from './nested-preview-files';
+import {onCanvasImport} from './canvas-import';
 import {isEntry, pinned} from './nested-data';
 import {attempt, Cleanup} from './lifecycle';
 import {label} from './language';
@@ -12,7 +14,7 @@ interface Display {
   card: NativeCard;
   path: string;
   el: HTMLElement;
-  dependencies: Set<string>;
+  dependencies: Cleanup;
   version: number;
 }
 
@@ -36,42 +38,21 @@ function button(parent: HTMLElement, name: string, action: () => void) {
   return el;
 }
 
-/** Read only selected content. No Markdown renderer, iframe or implicit embeds. */
-async function row(
-  app: App,
-  display: Display,
-  parent: HTMLElement,
-  source: AllCanvasNodeData,
-) {
-  const item = parent.createDiv({cls: 'canvas-lod-preview-item'});
-  item.dataset.sourceId = source.id;
-  if (source.type === 'text') return item.setText(source.text);
-  if (source.type === 'link') return item.setText(source.url);
-  if (source.type === 'group')
-    return item.setText(source.label || source.background || '');
-  const {file: path, subpath} = source;
-  item.setText(path + (subpath || ''));
-  // Even a pinned entrance is a terminal reference.
-  if (/\.canvas$/i.test(path)) return;
-  display.dependencies.add(path);
+type Content = {image: string} | {file: TFile; text: string};
+
+async function content(app: App, path: string): Promise<Content | undefined> {
   const file = app.vault.getAbstractFileByPath(path);
   if (!(file instanceof TFile)) return;
-  if (/^(png|jpe?g|gif|webp|avif|bmp)$/i.test(file.extension)) {
-    item.empty();
-    item.createEl('img', {
-      attr: {src: app.vault.getResourcePath(file), alt: path},
-    });
-  } else if (file.extension === 'md') {
-    const text = await app.vault.cachedRead(file);
-    if (!subpath) return item.setText(text);
-    const cache = app.metadataCache.getFileCache(file);
-    const range = cache && resolveSubpath(cache, subpath);
-    if (range) item.setText(text.slice(range.start.offset, range.end?.offset));
-  }
+  if (/^(png|jpe?g|gif|webp|avif|bmp)$/i.test(file.extension))
+    return {image: app.vault.getResourcePath(file)};
+  if (file.extension === 'md')
+    return {file, text: await app.vault.cachedRead(file)};
+  return;
 }
 
 export class NestedPreview {
   private readonly cleanup = new Cleanup();
+  private readonly files: PreviewFiles<Content>;
   private readonly entries = new Map<string, Display>();
   private readonly badges = new Map<string, HTMLElement>();
   private readonly loading = new Map<TFile, Promise<AllCanvasNodeData[]>>();
@@ -161,26 +142,30 @@ export class NestedPreview {
     private board: NestedBoard,
     private actions: Actions,
   ) {
+    this.files = new PreviewFiles(path => content(app, path));
     const {vault, metadataCache} = app;
     const changed = (file: TAbstractFile) =>
       attempt('preview update', () => this.invalidate(file));
     try {
-      for (const ref of [
-        vault.on('modify', changed),
-        vault.on('create', changed),
-        vault.on('delete', changed),
-      ]) {
+      const listen = (ref: ReturnType<typeof vault.on>) =>
         this.cleanup.add(() => vault.offref(ref));
-      }
+      listen(vault.on('modify', changed));
+      listen(vault.on('create', changed));
+      listen(vault.on('delete', changed));
       const rename = vault.on('rename', (file, old) => {
         // Give the native file node time to adopt the new path.
         queueMicrotask(() =>
           attempt('preview rename', () => this.invalidate(file, old)),
         );
       });
-      this.cleanup.add(() => vault.offref(rename));
-      const meta = metadataCache.on('changed', changed);
+      listen(rename);
+      const meta = metadataCache.on('changed', file =>
+        this.files.invalidate(file.path, true),
+      );
       this.cleanup.add(() => metadataCache.offref(meta));
+      this.cleanup.add(
+        onCanvasImport(board, (input, replace) => this.refresh(input, replace)),
+      );
       this.watchHandles();
       this.sync();
     } catch (error) {
@@ -195,95 +180,123 @@ export class NestedPreview {
     this.refresh();
   }
 
-  // A native delete or Swap file may save without importing. Check just
-  // the marked nodes, never serialize a whole board on normal saves.
-  private reconcile() {
-    const changed = new Set<string>();
-    for (const [id, entry] of this.entries) {
-      const card = this.board.nodes.get(id);
-      if (
-        card !== entry.card ||
-        entry.el.parentElement !== card.nodeEl ||
-        entryFor(card)?.file !== entry.path
-      ) {
-        this.drop(id);
-        if (card) changed.add(id);
-      }
-    }
-    for (const [id, badge] of this.badges) {
-      const card = this.board.nodes.get(id);
-      if (
-        !card ||
-        card.nodeEl !== badge.parentElement ||
-        card.getData().canvasLodPreview !== true
-      ) {
-        badge.remove();
-        this.badges.delete(id);
-        if (card) changed.add(id);
-      }
-    }
-    return changed;
-  }
-
-  // Undo, reload and paste pass the affected nodes to importData.
-  refresh(input?: unknown) {
+  // Incremental edits touch only their IDs. A replacement or a save can
+  // also remove nodes, so reconcile existing previews and pins in that case.
+  refresh(input?: unknown, replace = false) {
     if (this.closed) return;
-    const ids = this.reconcile();
     const batch = (input as {nodes?: {id: string}[]} | undefined)?.nodes;
+    const ids = new Set<string>();
     if (Array.isArray(batch)) {
       for (const node of batch) ids.add(node.id);
+    } else {
+      for (const id of this.board.nodes.keys()) ids.add(id);
     }
-    const nodes = Array.isArray(batch) ? ids : this.board.nodes.keys();
-    for (const id of nodes) {
-      attempt('preview card', () => {
-        const card = this.board.nodes.get(id);
-        if (!card) return;
-        const el = card.nodeEl;
-        if (!el || typeof card.getData !== 'function') return;
-        const data = card.getData();
-        if (data.canvasLodPreview === true && !this.badges.has(card.id)) {
-          const badge = iconButton(
-            el,
-            'pin',
-            label('取消预览固定', 'Unpin from preview'),
-            () => {
-              if (!this.closed && this.badges.get(id) === badge)
-                this.actions.unpin(card);
-            },
-          );
-          badge.classList.add('canvas-lod-preview-pin');
-          this.badges.set(card.id, badge);
-        }
-        if (this.entries.has(card.id) || !isEntry(data)) return;
-        const root = el.createDiv({cls: 'canvas-lod-child'});
-        root.addEventListener('dblclick', e => e.stopPropagation());
-        const entry = {
-          card,
-          path: data.file,
-          el: root,
-          dependencies: new Set<string>(),
-          version: 0,
-        };
-        this.entries.set(card.id, entry);
-        el.classList.add('canvas-lod-entry');
-        this.render(entry);
-      });
+    if (replace || !batch?.length) {
+      for (const id of this.entries.keys()) ids.add(id);
+      for (const id of this.badges.keys()) ids.add(id);
     }
+    for (const id of ids) attempt('preview card', () => this.refreshCard(id));
+  }
+
+  private refreshCard(id: string) {
+    const card = this.board.nodes.get(id);
+    const el = card?.nodeEl;
+    const data = card?.getData?.();
+    const previous = this.entries.get(id);
+    if (
+      previous &&
+      (card !== previous.card ||
+        previous.el.parentElement !== el ||
+        !data ||
+        !isEntry(data) ||
+        data.file !== previous.path)
+    )
+      this.drop(id);
+    const pin = this.badges.get(id);
+    if (pin && (pin.parentElement !== el || data?.canvasLodPreview !== true)) {
+      pin.remove();
+      this.badges.delete(id);
+    }
+    if (!card || !el || !data) return;
+    if (data.canvasLodPreview === true && !this.badges.has(card.id)) {
+      const badge = iconButton(
+        el,
+        'pin',
+        label('取消预览固定', 'Unpin from preview'),
+        () => {
+          const owner = this.board.nodes.get(id);
+          if (
+            !this.closed &&
+            this.badges.get(id) === badge &&
+            owner &&
+            owner.nodeEl === badge.parentElement
+          )
+            this.actions.unpin(owner);
+        },
+      );
+      badge.classList.add('canvas-lod-preview-pin');
+      this.badges.set(card.id, badge);
+    }
+    if (this.entries.has(card.id) || !isEntry(data)) return;
+    const root = el.createDiv({cls: 'canvas-lod-child'});
+    root.addEventListener('dblclick', e => e.stopPropagation());
+    const entry = {
+      card,
+      path: data.file,
+      el: root,
+      dependencies: new Cleanup(),
+      version: 0,
+    };
+    this.entries.set(card.id, entry);
+    el.classList.add('canvas-lod-entry');
+    this.render(entry);
   }
 
   private invalidate(file: TAbstractFile, old?: string) {
     if (this.closed) return;
     if (file instanceof TFile) this.loading.delete(file);
     if (old || file === this.board.view.file) this.refresh({nodes: []});
+    this.files.invalidate(file.path);
+    if (old) this.files.invalidate(old);
+    if (!/\.canvas$/i.test(file.path) && !(old && /\.canvas$/i.test(old)))
+      return;
     for (const entry of this.entries.values()) {
-      if (
-        entry.path === file.path ||
-        entry.path === old ||
-        entry.dependencies.has(file.path) ||
-        (old && entry.dependencies.has(old))
-      )
-        this.render(entry);
+      if (entry.path === file.path || entry.path === old) this.render(entry);
     }
+  }
+
+  /** Only reload the rows that point to a changed file. Keep the existing
+   * list, scroll offset and open button live throughout a Markdown read. */
+  private row(entry: Display, list: HTMLElement, source: AllCanvasNodeData) {
+    const item = list.createDiv({cls: 'canvas-lod-preview-item'});
+    item.dataset.sourceId = source.id;
+    if (source.type === 'text') return item.setText(source.text);
+    if (source.type === 'link') return item.setText(source.url);
+    if (source.type === 'group')
+      return item.setText(source.label || source.background || '');
+    const {file: path, subpath} = source;
+    const fallback = path + (subpath || '');
+    item.setText(fallback);
+    // Even a pinned entrance is a terminal reference.
+    if (/\.canvas$/i.test(path)) return;
+    entry.dependencies.add(
+      this.files.watch(path, !!subpath, value => {
+        if (!value) return item.setText(fallback);
+        if ('image' in value) {
+          item.empty();
+          item.createEl('img', {attr: {src: value.image, alt: path}});
+          return;
+        }
+        if (!subpath) return item.setText(value.text);
+        const cache = this.app.metadataCache.getFileCache(value.file);
+        const range = cache && resolveSubpath(cache, subpath);
+        item.setText(
+          range
+            ? value.text.slice(range.start.offset, range.end?.offset)
+            : fallback,
+        );
+      }),
+    );
   }
 
   private read(file: TFile) {
@@ -309,11 +322,12 @@ export class NestedPreview {
       this.entries.get(card.id) === entry &&
       this.board.nodes.get(card.id) === card &&
       entryFor(card)?.file === path;
-    entry.dependencies.clear();
+    entry.dependencies.dispose();
     const header = el.ownerDocument.createElement('div');
     header.className = 'canvas-lod-child-heading';
     const broken = (message: string) => {
       if (!current()) return;
+      header.replaceChildren();
       header.createSpan({
         text: path
           .split('/')
@@ -336,6 +350,19 @@ export class NestedPreview {
     };
     if (!(file instanceof TFile))
       return broken(label('找不到子画布', 'Canvas not found'));
+    const open = button(
+      header,
+      label('打开子画布', 'Open child canvas') + ' · ' + file.path,
+      () => {
+        if (current()) this.actions.open(card, file);
+      },
+    );
+    open.className = 'canvas-lod-child-open';
+    setIcon(open.createSpan(), 'panels-top-left');
+    open.createSpan({text: file.basename});
+    setIcon(open.createSpan(), 'arrow-up-right');
+    const scroll = el.querySelector('.canvas-lod-previews')?.scrollTop ?? 0;
+    el.replaceChildren(header);
     const show = async () => {
       const sources = await this.read(file);
       if (!current()) return;
@@ -345,24 +372,8 @@ export class NestedPreview {
         if (!e.ctrlKey && !e.metaKey && list.scrollHeight > list.clientHeight)
           e.stopPropagation();
       });
-      await Promise.all(
-        sources.map(s => row(this.app, entry, list, s).catch(() => {})),
-      );
-      if (!current()) return;
-      const open = button(
-        header,
-        label('打开子画布', 'Open child canvas') + ' · ' + file.path,
-        () => {
-          if (current()) this.actions.open(card, file);
-        },
-      );
-      open.className = 'canvas-lod-child-open';
-      setIcon(open.createSpan(), 'panels-top-left');
-      open.createSpan({text: file.basename});
-      setIcon(open.createSpan(), 'arrow-up-right');
-      list.scrollTop = 0;
-      const scroll = el.querySelector('.canvas-lod-previews')?.scrollTop ?? 0;
-      el.replaceChildren(header);
+      for (const source of sources)
+        attempt('pinned preview', () => this.row(entry, list, source));
       if (sources.length) {
         el.appendChild(list);
         list.scrollTop = scroll;
@@ -377,6 +388,7 @@ export class NestedPreview {
 
   private drop(id: string) {
     const entry = this.entries.get(id);
+    entry?.dependencies.dispose();
     entry?.el.remove();
     entry?.card.nodeEl?.classList.remove('canvas-lod-entry');
     this.entries.delete(id);

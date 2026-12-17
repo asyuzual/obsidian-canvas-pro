@@ -1,4 +1,5 @@
 import {BORDERLESS, STICKY} from './card-borders';
+import {watchCardCaret} from './card-caret';
 import {cardPreview} from './native-zoom';
 import {attempt, Cleanup} from './lifecycle';
 
@@ -244,6 +245,8 @@ export class CardTypography {
     root.classList.toggle(STICKY, sticky);
     cleanup.add(() => clearEditor(root));
     this.editors.set(node, {root, preview, cleanup});
+    const caret = attempt('card caret', () => watchCardCaret(this.layer, root));
+    if (caret) cleanup.add(caret);
     if (frame && this.attachTools) {
       const dispose = attempt('selection tools', () =>
         this.attachTools?.(node, frame),

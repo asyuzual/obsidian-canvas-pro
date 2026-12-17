@@ -1,8 +1,11 @@
 import type {App, FileView, View} from 'obsidian';
 import {CanvasDrawings, supportsDrawing} from './canvas-drawing';
 import {CanvasInk, supportsInk} from './canvas-ink';
+import {watchMarginNotes} from './canvas-import';
 import {installCardBorders} from './card-borders';
+import {installCodePreview} from './code-preview';
 import {installSelectionTools} from './card-menu';
+import type {installDirectionMenus} from './direction-menu';
 import {installEdgeDisplay} from './edge-display';
 import {installStickyTool} from './sticky-tool';
 import {label} from './language';
@@ -56,6 +59,7 @@ export class CanvasSession extends Features {
     private readonly host: Host,
     memory: RecallMemory,
     nav: NestedNavigation,
+    directions?: ReturnType<typeof installDirectionMenus>,
   ) {
     super();
     const {canvas, layer} = host;
@@ -65,9 +69,16 @@ export class CanvasSession extends Features {
     this.mount(label('连线', 'Edges'), () =>
       layer ? installEdgeDisplay(layer) : null,
     );
+    this.mount(
+      label('反转箭头', 'Reverse arrow'),
+      () => directions?.mount(canvas) ?? null,
+    );
+    this.mount(label('代码块高亮', 'Code highlighting'), () =>
+      host.wrapper ? installCodePreview(host.wrapper) : null,
+    );
     let textTools: ReturnType<typeof installTextTools>;
     this.mount(label('选中文字', 'Text selection'), () => {
-      textTools = installTextTools(canvas);
+      textTools = installTextTools(canvas, app);
       return textTools;
     });
     this.mount(label('排版', 'Typography'), () => {
@@ -75,14 +86,12 @@ export class CanvasSession extends Features {
       this.typography = new CardTypography(layer, textTools?.attach);
       return this.typography;
     });
+    this.mount(label('旁批标记', 'Margin markers'), () =>
+      textTools ? watchMarginNotes(canvas, textTools.mark) : null,
+    );
     let toolbar: ReturnType<typeof installSelectionTools>;
     this.mount(label('卡片边框和背景', 'Card borders and backgrounds'), () =>
-      installCardBorders(
-        canvas,
-        () => toolbar?.refresh(),
-        textTools?.mark,
-        data => this.nested?.preview.refresh(data),
-      ),
+      installCardBorders(canvas, () => toolbar?.refresh()),
     );
     this.mount('Zen', () => {
       this.zen = installZen(canvas, host.wrapper);

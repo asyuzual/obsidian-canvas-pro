@@ -1,4 +1,5 @@
 import {canUseCards} from './card-actions';
+import {watchImportedCards} from './canvas-import';
 import {attempt} from './lifecycle';
 
 export const STICKY = 'canvas-lod-sticky';
@@ -8,7 +9,6 @@ interface CardData {
   type: string;
   canvasLodBorderless?: boolean;
   canvasLodSticky?: boolean;
-  canvasLodMarginNotes?: unknown;
 }
 
 interface Card {
@@ -21,7 +21,6 @@ interface Card {
 interface Board {
   nodes: ReadonlyMap<string, Card>;
   selection: ReadonlySet<Card>;
-  importData(...args: unknown[]): unknown;
   requestSave(): void;
   requestPushHistory: {run(): void};
 }
@@ -41,68 +40,20 @@ function render(card: Card, data = card.getData()) {
 
 /** Canvas reuses node elements for undo/redo. Reapply the saved flag after
  * imports, including pasted cards, without observing pan, zoom or saves. */
-export function installCardBorders(
-  value: unknown,
-  onChange?: () => void,
-  onCard?: (id: string, notes: unknown) => void,
-  onImport?: (data: unknown) => void,
-) {
+export function installCardBorders(value: unknown, onChange?: () => void) {
   const canvas = value as Board;
   if (
     mounted.has(canvas) ||
     typeof canvas?.nodes?.values !== 'function' ||
-    typeof canvas.nodes.get !== 'function' ||
-    typeof canvas.importData !== 'function'
+    typeof canvas.nodes.get !== 'function'
   )
     return null;
-  const descriptor = Object.getOwnPropertyDescriptor(canvas, 'importData');
-  if (descriptor ? !descriptor.configurable : !Object.isExtensible(canvas))
-    return null;
-
-  function refresh(input?: unknown) {
-    const data = input as {nodes?: {id: string}[]} | undefined;
-    // Restrict paste and undo work to imported IDs when provided.
-    const entries = Array.isArray(data?.nodes)
-      ? data.nodes
-      : canvas.nodes.values();
-    for (const {id} of entries) {
-      const card = canvas.nodes.get(id);
-      if (card)
-        attempt('card appearance', () => {
-          const current = card.getData();
-          render(card, current);
-          onCard?.(id, current.canvasLodMarginNotes);
-        });
-    }
-  }
   const notify = () => attempt('border button', () => onChange?.());
-  const previous = canvas.importData;
-  const wrapped = (...args: unknown[]) => {
-    try {
-      return previous.apply(canvas, args);
-    } finally {
-      // Another plugin can retain this wrapper across unload and reload.
-      if (mounted.get(canvas) === notify) {
-        attempt('import borders', () => refresh(args[0]));
-        if (onImport) attempt('import previews', () => onImport(args[0]));
-        notify();
-      }
-    }
-  };
-  Object.defineProperty(canvas, 'importData', {
-    configurable: true,
-    writable: true,
-    value: wrapped,
-  });
+  let stop: (() => void) | undefined;
   const dispose = () => {
     if (mounted.get(canvas) !== notify) return;
     mounted.delete(canvas);
-    if (
-      Object.getOwnPropertyDescriptor(canvas, 'importData')?.value === wrapped
-    ) {
-      if (descriptor) Object.defineProperty(canvas, 'importData', descriptor);
-      else Reflect.deleteProperty(canvas, 'importData');
-    }
+    stop?.();
     for (const card of canvas.nodes.values())
       attempt('remove border style', () =>
         card.nodeEl?.classList.remove(BORDERLESS, STICKY),
@@ -110,7 +61,7 @@ export function installCardBorders(
   };
   mounted.set(canvas, notify);
   try {
-    refresh();
+    stop = watchImportedCards(canvas, render, notify);
     return dispose;
   } catch (error) {
     dispose();

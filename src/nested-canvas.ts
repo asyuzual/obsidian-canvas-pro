@@ -12,7 +12,14 @@ import {
   writable,
 } from './nested-board';
 import type {NestedBoard, NativeCard} from './nested-board';
-import {childPath, replaceParent, sameData} from './nested-data';
+import {
+  checkParentSource,
+  childPath,
+  createCheckedCanvas,
+  replaceParent,
+  sameData,
+} from './nested-data';
+import {parentHistory} from './parent-history';
 import {extractPlan} from './nested-extract';
 import {NestedPreview} from './nested-preview';
 import type {NestedNavigation} from './nested-navigation';
@@ -362,7 +369,7 @@ class NestedCanvas {
         card.setData({...card.getData(), file: file.path});
         c.requestSave();
         c.requestPushHistory.run();
-        this.preview.refresh();
+        this.preview.refresh({nodes: [card]});
       }),
     ).open();
   }
@@ -410,7 +417,7 @@ class NestedCanvas {
       throw new Error('Entry missing');
     c.requestSave();
     c.requestPushHistory.run();
-    this.preview.refresh();
+    this.preview.refresh({nodes: [entry]});
     c.selectOnly?.(node);
   }
 
@@ -439,7 +446,6 @@ class NestedCanvas {
       const now = ids();
       return (
         this.safeToReplace(file) &&
-        sameData(c.getData(), before) &&
         now.size === selection.size &&
         [...selection].every(id => now.has(id))
       );
@@ -456,37 +462,30 @@ class NestedCanvas {
             null,
             '\t',
           );
-          const child = await app.vault.create(path, data);
-          const verify = async () => {
-            if (
-              (await app.vault.read(child)) !== data ||
-              child.path !== path ||
-              app.vault.getAbstractFileByPath(path) !== child
-            )
-              throw new Error('Child changed');
-          };
           try {
             if (plan && before) {
               const portal = plan.parent.nodes.find(n => n.id === entry.id);
               if (!portal || portal.type !== 'file')
                 throw new Error('Missing entry');
               portal.file = path;
-              await this.commit(file, before, plan.parent, async () => {
-                await verify();
-                if (!current()) throw new Error('Source changed');
+              await this.commit(file, before, plan.parent, {
+                entry,
+                path,
+                data,
+                current,
               });
             } else {
-              await verify();
+              await createCheckedCanvas(app.vault, path, data);
               if (!current()) throw new Error('Source changed');
               this.insert(entry);
             }
           } catch (error) {
-            console.warn('[canvas-lod] Child kept', error);
+            console.warn('[canvas-lod] Child canvas creation', error);
             new Notice(
               label(
-                '未能确认母画布的修改。请检查原画布，已保留子文件 ',
-                'Could not confirm the parent edit. Check the original canvas. Kept ',
-              ) + child.path,
+                '操作未完成。重试前请核对母画布和子文件 ',
+                'Could not confirm the edit. Check the parent canvas and ',
+              ) + path,
               10000,
             );
           }
@@ -499,7 +498,12 @@ class NestedCanvas {
     file: TFile,
     before: CanvasData,
     after: CanvasData,
-    verifyChild?: () => Promise<void>,
+    child?: {
+      entry: CanvasFileData;
+      path: string;
+      data: string;
+      current(): boolean;
+    },
   ) {
     const {c, app} = this;
     const {
@@ -507,27 +511,56 @@ class NestedCanvas {
       stat: {mtime, size},
     } = file;
     const disk = await app.vault.read(file);
-    if (disk !== c.view.data && !sameData(JSON.parse(disk), before))
-      throw new Error('External edit');
-    if (verifyChild) await verifyChild();
+    try {
+      checkParentSource(disk, c.view.data, before, c.data);
+    } catch (error) {
+      console.warn('[canvas-lod] Unsafe parent canvas', error);
+      new Notice(
+        label(
+          '母画布有外部变更或未能完整载入。已停止写入，请先检查原文件。',
+          'The parent canvas changed externally or did not load completely. No changes were written. Check the original file.',
+        ),
+        10000,
+      );
+      return;
+    }
+    let verifyChild: (() => Promise<void>) | undefined;
+    if (child) {
+      if (!child.current() || !sameData(c.getData(), before))
+        throw new Error('Source changed');
+      verifyChild = await createCheckedCanvas(
+        app.vault,
+        child.path,
+        child.data,
+      );
+      if (!child.current()) throw new Error('Source changed');
+    }
     if (
       file.path !== path ||
       file.stat.mtime !== mtime ||
       file.stat.size !== size
     )
       throw new Error('Parent changed');
+    const saveParent = parentHistory(c);
     await replaceParent(
       {
-        current: () => this.safeToReplace(file),
+        current: () => file.path === path && this.safeToReplace(file),
         read: () => c.getData(),
         begin: () => c.requestPushHistory.run(),
         replace: data => c.importData(data, true),
-        save: async () => {
-          c.requestSave();
+        save: async restoring => {
+          saveParent(restoring);
           await c.view.save();
           const saved = await app.vault.read(file);
+          if (
+            file.path !== path ||
+            app.vault.getAbstractFileByPath(path) !== file
+          )
+            throw new Error('Parent replaced');
           return JSON.parse(saved) as CanvasData;
         },
+        verifyChild,
+        recover: snapshot => this.recover(path, snapshot),
         mayRestore: async written => {
           const latest = await app.vault.read(file);
           return latest === disk || sameData(JSON.parse(latest), written);
@@ -536,9 +569,43 @@ class NestedCanvas {
       before,
       after,
     );
-    if (this.ready(file)) {
-      c.requestPushHistory.run();
-      this.preview.refresh();
+    if (this.ready(file))
+      this.preview.refresh({nodes: child ? [child.entry] : []}, true);
+  }
+
+  // A competing edit or another failed import makes in-place recovery unsafe.
+  // Keep the full pre-edit graph separately, including any unsaved changes.
+  private async recover(source: string, snapshot: CanvasData) {
+    const {vault} = this.app;
+    try {
+      const parent = source.slice(0, source.lastIndexOf('/') + 1);
+      const folder =
+        parent && vault.getAbstractFileByPath(parent.slice(0, -1))
+          ? parent
+          : '';
+      const path =
+        folder + 'Canvas Pro - recovery ' + crypto.randomUUID() + '.canvas';
+      await createCheckedCanvas(
+        vault,
+        path,
+        JSON.stringify(snapshot, null, '\t'),
+      );
+      new Notice(
+        label(
+          '未能安全还原母画布。原始内容已另存到 ',
+          'Could not safely restore the parent. Original saved separately in ',
+        ) + path,
+        15000,
+      );
+    } catch (error) {
+      console.warn('[canvas-lod] Canvas recovery', error);
+      new Notice(
+        label(
+          '无法确认恢复副本。请暂停编辑，检查磁盘文件和备份。',
+          'Could not verify a recovery copy. Pause editing and check the file and backups.',
+        ),
+        15000,
+      );
     }
   }
 

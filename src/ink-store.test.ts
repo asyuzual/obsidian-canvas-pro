@@ -389,7 +389,100 @@ void test('only matching panes see ink, preserving unrelated edits even across a
   );
 });
 
-void test('deferred edits merge once with the latest text or expire on undo, close, deletion or switch', () =>
+void test('a passive pane serializes once across 100 strokes and keeps independent undo steps', async t => {
+  const file = {};
+  using source = pane(file);
+  using peer = pane(file, {custom: 'own', edges: [{id: 'e'}]});
+  for (let i = 0; i < 5000; i++) {
+    source.card(String(i));
+    peer.card(String(i), {text: String(i)});
+  }
+  // Native saves capture an entire snapshot before pushing history.
+  source.canvas.requestSave = function () {
+    this.data = this.getData();
+    this.pushHistory(this.data);
+  };
+  for (const p of [source, peer]) p.canvas.pushHistory(p.canvas.getData());
+  const active = t.mock.method(source.canvas, 'getData');
+  const passive = t.mock.method(peer.canvas, 'getData');
+  const before = peer.counts().reads;
+  const nodeId = '4999';
+  for (let i = 0; i < 100; i++) {
+    assert.ok(
+      source.store.add({id: String(i), nodeId, points: [[1, i]], width: 1}),
+    );
+    await Promise.resolve();
+  }
+  assert.equal(active.mock.callCount(), 100);
+  assert.equal(passive.mock.callCount(), 1);
+  assert.equal(peer.counts().saves, 0);
+  assert.ok(peer.counts().reads - before <= 5200);
+  for (const p of [source, peer]) {
+    assert.equal(p.canvas.history.data.length, 101);
+    for (const [i, snapshot] of p.canvas.history.data.entries()) {
+      const {nodes} = snapshot as {
+        nodes: Array<{canvasLodInk?: {strokes: unknown[]}}>;
+      };
+      assert.equal(nodes[4999].canvasLodInk?.strokes.length ?? 0, i);
+    }
+  }
+  assert.equal(peer.canvas.data.custom, 'own');
+  assert.deepEqual(peer.canvas.data.edges, [{id: 'e'}]);
+  assert.deepEqual(peer.canvas.data, peer.canvas.getData());
+});
+
+void test('mirroring uses the latest board and card after saves, local edits, replacement and undo', () => {
+  const file = {};
+  using source = pane(file);
+  using peer = pane(file);
+  const {canvas} = peer;
+  for (const p of [source, peer]) {
+    p.card('a');
+    p.card('b');
+    p.card('c');
+  }
+  const mark: InkStroke = {id: 'i', points: [[1, 2]], width: 2};
+  let i = 0;
+  function mirror(nodeId?: string) {
+    assert.ok(source.store.add({...mark, id: String(i++), nodeId}));
+    assert.deepEqual(canvas.data, canvas.getData());
+    assert.equal(canvas.history.data.at(-1), canvas.data);
+  }
+  mirror('a');
+  mirror('b');
+  mirror();
+  assert.ok(source.store.remove({...mark, id: '0', nodeId: 'a'}));
+  assert.deepEqual(canvas.data, canvas.getData());
+  // A local input may arrive before the native save replaces canvas.data.
+  peer.store.invalidatePeerSnapshot();
+  canvas.nodes.get('c')!.setData({id: 'c', text: 'typing'});
+  mirror('a');
+  canvas.nodes.get('c')!.setData({id: 'c', text: 'native save'});
+  canvas.data = {...canvas.getData(), edges: [{id: 'native'}]};
+  mirror('a');
+  canvas.nodes.get('c')!.setData({id: 'c', text: 'local edit'});
+  assert.ok(peer.store.add({...mark, nodeId: 'b'}));
+  mirror('a');
+  for (const replace of [true, false]) {
+    const other = {id: 'c', text: replace ? 'undo' : 'import'};
+    canvas.importData({nodes: [other]}, replace);
+    canvas.nodes.get('c')!.setData(other);
+    mirror('a');
+  }
+  canvas.removeNode!({id: 'c'});
+  canvas.addNode!({id: 'd'});
+  mirror();
+  const nextFile = {};
+  source.canvas.view.file = canvas.view.file = nextFile;
+  canvas.nodes.get('d')!.setData({id: 'd', text: 'new file'});
+  mirror('a');
+  canvas.clear();
+  canvas.addNode!({id: 'x'});
+  mirror();
+  assert.equal(peer.counts().saves, 1);
+});
+
+void test('deferred ink survives source close or reload but respects undo, target replacement and file changes', () =>
   check(
     fc.asyncProperty(
       mark,
@@ -400,6 +493,7 @@ void test('deferred edits merge once with the latest text or expire on undo, clo
         'source undo',
         'undo',
         'source close',
+        'source reload',
         'close',
         'replace',
         'delete',
@@ -430,7 +524,13 @@ void test('deferred edits merge once with the latest text or expire on undo, clo
         assert.equal(peer.counts().writes, 1);
         peer.canvas.readonly = false;
         if (action === 'undo') peer.canvas.importData({}, true);
-        if (action === 'source undo') source.canvas.importData({}, true);
+        if (action === 'source undo')
+          source.canvas.importData({nodes: [{id: nodeId, ...initial}]}, true);
+        if (action === 'source reload')
+          source.canvas.importData(
+            structuredClone(source.canvas.getData()),
+            true,
+          );
         if (action === 'close') peer.store.destroy();
         if (action === 'source close') source.store.destroy();
         if (action === 'replace') peer.canvas.addNode!({id: nodeId});
@@ -445,7 +545,11 @@ void test('deferred edits merge once with the latest text or expire on undo, clo
         assert.equal(peer.counts().saves, 0);
         assert.equal(node.getData().text, text);
         assert.equal(node.getData().custom, 42);
-        if (action === 'resume') {
+        if (
+          action === 'resume' ||
+          action === 'source close' ||
+          action === 'source reload'
+        ) {
           assert.equal(peer.counts().writes, 2);
           assert.deepEqual(peer.store.strokesFor(nodeId), keep);
         } else {
@@ -455,6 +559,142 @@ void test('deferred edits merge once with the latest text or expire on undo, clo
       },
     ),
   ));
+
+void test('a locked pane retains saved deltas after source teardown, including board ink', () => {
+  for (const nodeId of [undefined, 'card']) {
+    const file = {};
+    const mark: InkStroke = {
+      id: 'a',
+      width: 1,
+      points: [[1, 2]],
+      ...(nodeId ? {nodeId} : {}),
+    };
+    using source = pane(file);
+    using peer = pane(file);
+    source.card('card');
+    const node = peer.card('card');
+    peer.canvas.readonly = true;
+    assert.ok(source.store.add(mark));
+    source.canvas.clear();
+    source.store.destroy();
+    peer.canvas.readonly = false;
+    peer.resume();
+    node.setData({...node.getData(), text: 'newest'});
+    const saved = peer.canvas.getData();
+    assert.equal(node.getData().text, 'newest');
+    assert.deepEqual(peer.store.strokesFor(nodeId), [mark]);
+    assert.deepEqual(
+      (nodeId ? node.getData() : saved).canvasLodInk,
+      ink({id: 'a', width: 1, points: [[1, 2]]}).canvasLodInk,
+    );
+    assert.equal(peer.counts().saves, 0);
+  }
+});
+
+void test('a source reload rechecks just the waiting strokes, including partial undo and redo', () => {
+  for (const action of [
+    'undo',
+    'redo',
+    'changed',
+    'missing',
+    'duplicate',
+    'unrelated',
+  ]) {
+    const file = {};
+    using source = pane(file);
+    using peer = pane(file);
+    const nodeId = 'target';
+    source.card(nodeId);
+    const target = peer.card(nodeId);
+    target.isEditing = true;
+    const first: InkStroke = {id: 'one', width: 2, points: [[1, 2]]};
+    const second: InkStroke = {...first, id: 'two', textAnchor: quote};
+    assert.ok(source.store.add({...first, nodeId}));
+    assert.ok(source.store.add({...second, nodeId}));
+    const snapshot = (...marks: InkStroke[]) =>
+      structuredClone({nodes: [{id: nodeId, ...ink(...marks)}]});
+    const reads = source.counts().reads;
+    if (action === 'undo' || action === 'redo')
+      source.canvas.importData(snapshot(first), true);
+    if (action === 'redo')
+      source.canvas.importData(snapshot(first, second), true);
+    if (action === 'missing') source.canvas.importData({nodes: []}, true);
+    if (action === 'changed')
+      source.canvas.importData(
+        snapshot(first, {...second, points: [[1, 3]]}),
+        false,
+      );
+    if (action === 'duplicate')
+      source.canvas.importData(snapshot(first, second, second), true);
+    if (action === 'unrelated')
+      source.canvas.importData({nodes: [{id: 'elsewhere'}]}, false);
+    assert.equal(source.counts().reads, reads);
+    source.store.destroy();
+    target.setData({id: nodeId, text: 'latest', custom: true});
+    target.isEditing = false;
+    peer.resume();
+    const expected =
+      action === 'missing'
+        ? []
+        : action === 'redo' || action === 'unrelated'
+          ? [first, second]
+          : [first];
+    assert.deepEqual(
+      peer.store.strokesFor(nodeId),
+      expected.map(s => ({...s, nodeId})),
+    );
+    assert.equal(target.getData().text, 'latest');
+    assert.equal(target.getData().custom, true);
+  }
+});
+
+void test('undoing an erasure restores the earlier addition still queued in a locked pane', () => {
+  for (const redo of [false, true]) {
+    const file = {};
+    using source = pane(file);
+    using peer = pane(file);
+    peer.canvas.readonly = true;
+    const mark: InkStroke = {id: 'drawn', width: 2, points: [[1, 3]]};
+    assert.ok(source.store.add(mark));
+    assert.ok(source.store.remove(mark));
+    source.canvas.importData({...ink(mark), nodes: []}, true);
+    if (redo) source.canvas.importData({nodes: []}, true);
+    source.store.destroy();
+    peer.canvas.readonly = false;
+    peer.resume();
+    assert.deepEqual(peer.store.strokesFor(undefined), redo ? [] : [mark]);
+  }
+});
+
+void test('queued erasing cannot delete another stroke with the same ID or redo a reverted erasure', () => {
+  for (const change of ['source undo', 'target updated', 'source reload']) {
+    const file = {};
+    using source = pane(file);
+    using peer = pane(file);
+    const nodeId = 'card';
+    const stroke: InkStroke = {id: 'a', width: 1, points: [[0, 0]]};
+    const updated: InkStroke = {...stroke, width: 2};
+    source.card(nodeId, ink(stroke));
+    const target = peer.card(nodeId, ink(stroke));
+    target.isEditing = true;
+    assert.ok(source.store.remove({...stroke, nodeId}));
+    if (change === 'source undo')
+      source.canvas.importData({nodes: [{id: nodeId, ...ink(stroke)}]}, true);
+    if (change === 'source reload')
+      source.canvas.importData({nodes: [{id: nodeId}]}, true);
+    if (change === 'target updated')
+      target.setData({id: nodeId, text: 'new', ...ink(updated)});
+    source.store.destroy();
+    target.isEditing = false;
+    peer.resume();
+    assert.deepEqual(
+      peer.store.strokesFor(nodeId),
+      change === 'source reload'
+        ? []
+        : [{...(change === 'source undo' ? stroke : updated), nodeId}],
+    );
+  }
+});
 
 void test('mandatory hooks roll back, optional hooks can be absent, unload preserves newer or inherited methods', () =>
   check(

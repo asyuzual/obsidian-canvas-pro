@@ -1,0 +1,121 @@
+import type {TFile} from 'obsidian';
+import type {DrawingView} from './drawing-save';
+import {label} from './language';
+import type {Cleanup} from './lifecycle';
+
+export function notReady() {
+  return new Error(
+    label(
+      'Excalidraw 绘图编辑器尚未就绪。',
+      'The Excalidraw editor is not ready yet.',
+    ),
+  );
+}
+
+/** Recheck before insertion. The host can replace a previously ready view. */
+export function checkDrawingAPI(
+  view: DrawingView & {isLoaded?: boolean; file?: TFile | null},
+  file: TFile,
+) {
+  if (
+    view.isLoaded === false ||
+    !view.excalidrawAPI ||
+    ('file' in view && view.file !== file)
+  )
+    throw notReady();
+  if (
+    typeof view.saveWithOutcome !== 'function' &&
+    typeof view.save !== 'function'
+  )
+    throw new Error(
+      label(
+        '当前 Excalidraw 版本未提供绘图保存接口。',
+        'This version of Excalidraw does not support saving drawings here.',
+      ),
+    );
+}
+
+/** One deadline for creation, leaf setup and API readiness. Host promises
+ * cannot be cancelled, so never resume a cancelled operation on late success. */
+export class DrawingLoad {
+  private readonly deadline = Date.now() + 20000;
+  private interrupt?: () => void;
+  cancelled = false;
+
+  constructor(panel: Cleanup) {
+    panel.add(() => {
+      this.cancelled = true;
+      this.interrupt?.();
+    });
+  }
+
+  check() {
+    if (this.cancelled || Date.now() >= this.deadline) throw notReady();
+  }
+
+  async wait<T>(operation: Promise<T>) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const result = await Promise.race([
+        operation,
+        new Promise<never>((_, reject) => {
+          this.interrupt = () => reject(notReady());
+          if (this.cancelled) this.interrupt();
+          else timer = setTimeout(this.interrupt, this.deadline - Date.now());
+        }),
+      ]);
+      this.check();
+      return result;
+    } finally {
+      clearTimeout(timer);
+      this.interrupt = undefined;
+    }
+  }
+}
+
+interface DrawingTarget {
+  id: string;
+  file?: TFile;
+  isEditing?: boolean;
+  getData(): {type: string; text?: string; subpath?: string};
+}
+
+/** Capture values, not mutable Canvas data or TFile.stat references. */
+export function drawingTarget(
+  node: DrawingTarget | undefined,
+  source: TFile,
+  canvas: {readonly: boolean; nodes: Map<string, DrawingTarget>},
+  lookup: (path: string) => unknown,
+) {
+  const path = source.path;
+  const note = node?.file;
+  const notePath = note?.path;
+  const modified = note?.stat.mtime;
+  const size = note?.stat.size;
+  const {type, text, subpath} = node?.getData() ?? {};
+  return (current: TFile | null) => {
+    const data = node?.getData();
+    if (
+      canvas.readonly ||
+      current !== source ||
+      source.path !== path ||
+      lookup(path) !== source ||
+      (node && (canvas.nodes.get(node.id) !== node || node.isEditing)) ||
+      node?.file !== note ||
+      data?.type !== type ||
+      data?.text !== text ||
+      data?.subpath !== subpath ||
+      (note &&
+        (note.path !== notePath ||
+          lookup(note.path) !== note ||
+          note.stat.mtime !== modified ||
+          note.stat.size !== size))
+    )
+      throw new Error(
+        label(
+          '原画布或卡片已更改，请重试。',
+          'The original canvas or card has changed. Try again.',
+        ),
+      );
+  };
+}

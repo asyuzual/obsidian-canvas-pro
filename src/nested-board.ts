@@ -15,6 +15,7 @@ export interface NativeCard {
 
 export interface NestedBoard {
   view: TextFileView;
+  data?: CanvasData;
   readonly: boolean;
   nodes: ReadonlyMap<string, NativeCard>;
   selection: ReadonlySet<NativeCard>;
@@ -25,7 +26,9 @@ export interface NestedBoard {
   getData(): CanvasData;
   importData(data: CanvasData, replace: boolean): void;
   requestPushHistory: {run(): void};
-  requestSave(): void;
+  requestSave(pushHistory?: boolean): void;
+  history?: {data: unknown[]; current: number};
+  updateHistoryUI?(): void;
   selectOnly?(card: NativeCard): void;
 }
 

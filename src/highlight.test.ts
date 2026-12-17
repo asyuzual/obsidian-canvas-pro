@@ -1,17 +1,15 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import fc from 'fast-check';
-import {highlightChange} from './highlight';
+import {editorHighlight, highlightChange} from './highlight';
 import {check} from './property';
 
-void test('highlight toggles restore the exact original selection and surrounding text', () =>
+void test('ordinary text highlights restore the exact original selection and surrounding text', () =>
   check(
     fc.property(
       fc
         .string({unit: 'grapheme'})
-        .filter(
-          s => s.trim().length > 0 && !s.includes('=') && !/[\r\n]/u.test(s),
-        ),
+        .filter(s => s.trim().length > 0 && !/[=\r\n`\\]/u.test(s)),
       fc.nat({max: 5}),
       fc.nat({max: 5}),
       (phrase, a, b) => {
@@ -83,3 +81,117 @@ void test('crossing the end of one highlight and the start of another never merg
       },
     ),
   ));
+
+function toggle(line: string, text: string) {
+  const from = line.indexOf(text);
+  assert.ok(from >= 0);
+  const change = highlightChange(line, from, line, from + text.length, text);
+  return (
+    change && line.slice(0, change.start) + change.text + line.slice(change.end)
+  );
+}
+
+void test('code, comparison operators and escaped markers are not highlight delimiters', () => {
+  for (const [line, selected] of [
+    ['`if (a==b && c==d)`', 'b && c'],
+    ['if (a==b && c==d)', 'b && c'],
+    ['`a==b` 和 `c==d`', 'b` 和 `c'],
+    ['``example `==word==` code``', 'word'],
+    ['before `code` after', 'before `code` after'],
+    ['\\==word\\==', 'word'],
+    ['\\==word\\==', '==word\\=='],
+    ['\\==word==', 'word'],
+    ['x ===word=== y', 'word'],
+    ['word\\', 'word\\'],
+  ])
+    assert.equal(toggle(line, selected), undefined, line);
+});
+
+void test('ignore operators in inline code when toggling normal text on the same line', () => {
+  const line = '`x == y` 表示相等';
+  const marked = '`x == y` 表示==相等==';
+  assert.equal(toggle(line, '相等'), marked);
+  assert.equal(toggle(marked, '相等'), line);
+  assert.equal(toggle(marked, '==相等=='), line);
+  assert.equal(toggle('word `a==b`', 'word'), '==word== `a==b`');
+  assert.equal(toggle('\\== word', 'word'), '\\== ==word==');
+});
+
+function select(
+  lines: string[],
+  line: number,
+  text: string,
+  language?: Parameters<typeof editorHighlight>[4],
+) {
+  const first = {line, ch: lines[line].indexOf(text.split('\n')[0])};
+  const editor = {
+    getLine: (i: number) => lines[i],
+    posToOffset: (pos: typeof first) =>
+      lines.slice(0, pos.line).reduce((size, s) => size + s.length + 1, 0) +
+      pos.ch,
+    cm: {state: {}},
+  };
+  const parts = text.split('\n');
+  const last = {
+    line: line + parts.length - 1,
+    ch:
+      parts.length === 1
+        ? first.ch + text.length
+        : parts[parts.length - 1].length,
+  };
+  return editorHighlight(editor, first, last, text, language);
+}
+
+void test('fallback shields long fences, quotes and runs spanning a fence', () => {
+  const unavailable = () => {
+    throw new Error('no language module');
+  };
+  for (const fence of ['````', '~~~', '> ```']) {
+    const lines = ['before', fence + 'ts', 'a==x==b', fence, 'after'];
+    assert.equal(select(lines, 2, 'x', unavailable), undefined);
+    assert.equal(select(lines, 0, lines.join('\n'), unavailable), undefined);
+    assert.deepEqual(select(lines, 4, 'after', unavailable), {
+      start: 0,
+      end: 5,
+      text: '==after==',
+    });
+  }
+});
+
+void test('editor Markdown tokens protect syntax and confirm real marker boundaries', () => {
+  const lines = ['note', 'a==word==b'];
+  function language(
+    name: string,
+    markers: boolean,
+  ): NonNullable<Parameters<typeof editorHighlight>[4]> {
+    return () => ({
+      tokenClassNodeProp: {},
+      ensureSyntaxTree: () => ({
+        iterate({enter}) {
+          const emit = (from: number, to: number, kind: string) =>
+            enter({from, to, type: {prop: () => kind}});
+          if (markers) emit(6, 8, 'formatting formatting-highlight');
+          emit(8, 12, name);
+          if (markers)
+            emit(12, 14, 'formatting-highlight formatting-highlight-end');
+        },
+      }),
+    });
+  }
+  for (const kind of ['hmd-codeblock', 'inline-code', 'math', 'url']) {
+    assert.equal(select(lines, 1, 'word', language(kind, true)), undefined);
+    assert.equal(
+      select(['note', 'a  word  b'], 1, 'word', language(kind, false)),
+      undefined,
+    );
+  }
+  assert.equal(
+    select(lines, 1, 'word', language('highlight', false)),
+    undefined,
+  );
+  assert.deepEqual(select(lines, 1, 'word', language('highlight', true)), {
+    start: 1,
+    end: 9,
+    text: 'word',
+  });
+});

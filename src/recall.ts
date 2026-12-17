@@ -36,6 +36,7 @@ function begin(
   const shown = new Set<string>();
   const answered = new Set<string>();
   const marks = new Map<HTMLElement, string>();
+  const schedules = new Map<string, ReturnType<RecallMemory['snapshot']>>();
   let hasHighlights = false;
   let current: string | undefined;
   const bar = reviewBar(wrapper, toggleAll, grade, () => stop(true));
@@ -84,7 +85,16 @@ function begin(
     answered.add(key);
     current = undefined;
     render();
-    void memory.grade(key, remembered).then(saved => {
+    void memory.grade(key, remembered, schedules.get(key)).then(saved => {
+      if (saved === 'stale') {
+        new Notice(
+          label(
+            '这道题的进度已更新，本次跳过。',
+            'Review progress changed. This answer was skipped.',
+          ),
+        );
+        return;
+      }
       if (saved) return;
       answered.delete(key);
       new Notice(
@@ -139,7 +149,10 @@ function begin(
     for (const node of cards(elements)) {
       addHighlights(node, file?.path ?? '', (mark, key) => {
         hasHighlights = true;
-        if (due && !answered.has(key) && !memory.due(key)) return;
+        if (due && !schedules.has(key)) {
+          if (!memory.due(key)) return;
+          schedules.set(key, memory.snapshot(key));
+        }
         mark.classList.add(CLOZE);
         mark.setAttribute('role', 'button');
         mark.tabIndex = 0;
@@ -294,9 +307,18 @@ export function installRecall(value: unknown, memory: RecallMemory) {
     const file = board.view.file;
     const selection = attempt('review scope', () => scope(board));
     if (selection === undefined) return;
-    void memory.flush().then(() => {
-      if (token === request && board.view.file === file)
-        toggle(true, selection);
+    void memory.load().then(loaded => {
+      if (token !== request || board.view.file !== file) return;
+      if (!loaded) {
+        new Notice(
+          label(
+            '未能读取复习进度，请重试。',
+            'Could not load review progress. Try again.',
+          ),
+        );
+        return;
+      }
+      toggle(true, selection);
     });
   };
   const menu = wrapper.querySelector<HTMLElement>('.canvas-card-menu');

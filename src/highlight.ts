@@ -1,39 +1,230 @@
-/** A single range edit keeps native undo intact. Don't manufacture nested
- * or unbalanced highlight delimiters from a partial selection. */
+import type {Editor, EditorPosition} from 'obsidian';
+
+/** Source offsets use the start of the first selected line as zero. */
+interface HighlightSyntax {
+  protected: boolean;
+  highlighted: boolean;
+  markers: Set<number>;
+}
+
+function escaped(line: string, at: number) {
+  let pos = at;
+  while (pos && line[pos - 1] === '\\') pos--;
+  return (at - pos) % 2 === 1;
+}
+
+// Without the host parser, reject selections inside or across code spans.
+// A run of backticks can only be closed by a run of the same length.
+function inlineMarkers(line: string, start: number, end: number) {
+  const markers = new Set<number>();
+  let ticks = 0;
+  let opening = 0;
+  for (const m of line.matchAll(/`+|={2,}/g)) {
+    const at = m.index!;
+    const value = m[0];
+    if (!ticks && escaped(line, at)) continue;
+    if (value[0] === '`') {
+      if (!ticks) {
+        opening = at;
+        ticks = value.length;
+      } else if (ticks === value.length) {
+        if (opening < end && at + ticks > start) return;
+        ticks = 0;
+      }
+    } else if (
+      !ticks &&
+      value === '==' &&
+      !/^\s==\s$/.test(line.slice(at - 1, at + 3))
+    ) {
+      markers.add(at);
+    }
+  }
+  if (ticks && opening < end) return;
+  return markers;
+}
+
+/** Only used on an explicit highlight click if the Markdown parser is
+ * unavailable. Avoid guessing whether a fenced line is prose. */
+function inCodeFence(
+  editor: Pick<Editor, 'getLine'>,
+  first: number,
+  last: number,
+) {
+  let fence = '';
+  for (let i = 0; i <= last; i++) {
+    const mark = /^\s*(?:>\s*)*(`{3,}|~{3,})(.*)$/.exec(editor.getLine(i));
+    if (!mark) continue;
+    if (i >= first) return true;
+    if (!fence) fence = mark[1];
+    else if (mark[1].startsWith(fence) && !mark[2].trim()) fence = '';
+  }
+  return !!fence;
+}
+
+/** A single range edit keeps native undo intact. Only consume delimiters
+ * belonging to this exact selection, including when the user selected them. */
 export function highlightChange(
   first: string,
   start: number,
   last: string,
   end: number,
   text: string,
+  syntax?: HighlightSyntax,
 ) {
+  const trimmed = text.trim();
+  if (!trimmed || syntax?.protected) return;
   const before = first.slice(0, start);
   const after = last.slice(end);
-  if (!text.trim()) return;
-  const startsInside = before.split('==').length % 2 === 0;
-  const endsInside = after.split('==').length % 2 === 0;
-  if (
-    startsInside &&
-    endsInside &&
-    before.endsWith('==') &&
-    after.startsWith('==') &&
-    !text.includes('==')
-  )
-    return {start: start - 2, end: end + 2, text};
-  // The selected markers may close a previous highlight and open another.
-  // Only strip a pair when both boundaries are outside highlighted text.
-  if (startsInside || endsInside) return;
-  const trimmed = text.trim();
+  const line = before + text + after;
+  const to = start + text.length;
+  const markers = syntax?.markers ?? inlineMarkers(line, start, to);
+  if (!markers) return;
   const left = text.slice(0, text.indexOf(trimmed));
   const right = text.slice(left.length + trimmed.length);
+  const included =
+    trimmed.startsWith('==') && trimmed.endsWith('==') && trimmed.length > 4;
+  const open = included ? start + left.length : start - 2;
+  const close = included ? to - right.length - 2 : to;
+  let inside = false;
+  for (const at of markers) {
+    if (at < start) inside = !inside;
+  }
   if (
-    trimmed.startsWith('==') &&
-    trimmed.endsWith('==') &&
-    trimmed.length > 4 &&
-    !trimmed.slice(2, -2).includes('==')
+    markers.has(open) &&
+    markers.has(close) &&
+    (included ? !inside : inside) &&
+    line.startsWith('==', open) &&
+    line.startsWith('==', close) &&
+    !line.slice(open + 2, close).includes('==') &&
+    !escaped(line, open) &&
+    !escaped(line, close)
+  ) {
+    const body = line.slice(open + 2, close);
+    // Bare comparison chains can look like a Markdown pair even to the editor.
+    if (
+      !body.trim() ||
+      (/\w/.test(line[open - 1] ?? '') &&
+        /\w/.test(line[close + 2] ?? '') &&
+        (!syntax || /&&|\|\||[<>!]/.test(body)))
+    )
+      return;
+    return included
+      ? {start, end, text: left + body + right}
+      : {start: open, end: end + 2, text};
+  }
+  if (
+    inside ||
+    syntax?.highlighted ||
+    text.includes('==') ||
+    before.endsWith('=') ||
+    after.startsWith('=') ||
+    escaped(line, start + left.length) ||
+    escaped(line, to - right.length)
   )
-    return {start, end, text: left + trimmed.slice(2, -2) + right};
-  if (text.includes('==') || before.endsWith('=') || after.startsWith('='))
     return;
   return {start, end, text: left + '==' + trimmed + '==' + right};
+}
+
+// Obsidian supplies the language extension at runtime. Load it only for
+// explicit highlight actions, so an older host cannot disable other tools.
+interface MarkdownLanguage {
+  tokenClassNodeProp: unknown;
+  ensureSyntaxTree(
+    state: unknown,
+    end: number,
+    timeout: number,
+  ): {
+    iterate(options: {
+      from: number;
+      to: number;
+      enter(node: {
+        from: number;
+        to: number;
+        type: {prop(key: unknown): string | undefined};
+      }): void;
+    }): void;
+  } | null;
+}
+function markdownSyntax(
+  state: unknown,
+  language: (() => MarkdownLanguage) | undefined,
+  from: number,
+  to: number,
+  lineStart: number,
+  lineEnd: number,
+) {
+  if (!state) return;
+  try {
+    const lang = language
+      ? language()
+      : (require('@codemirror/language') as MarkdownLanguage);
+    const tree = lang.ensureSyntaxTree(state, lineEnd, 20);
+    if (!tree || !lang.tokenClassNodeProp) return;
+    const syntax: HighlightSyntax = {
+      protected: false,
+      highlighted: false,
+      markers: new Set(),
+    };
+    tree.iterate({
+      from: lineStart,
+      to: lineEnd,
+      enter(node) {
+        const names = node.type.prop(lang.tokenClassNodeProp)?.split(' ');
+        if (!names) return;
+        if (names.includes('formatting-highlight') && node.to - node.from === 2)
+          syntax.markers.add(node.from - lineStart);
+        if (node.from >= to || node.to <= from) return;
+        if (names.includes('highlight')) syntax.highlighted = true;
+        if (
+          names.some(name =>
+            [
+              'inline-code',
+              'hmd-codeblock',
+              'math',
+              'hmd-frontmatter',
+              'hmd-html-begin',
+              'url',
+            ].includes(name),
+          )
+        )
+          syntax.protected = true;
+      },
+    });
+    return syntax;
+  } catch {
+    return;
+  }
+}
+
+type HighlightEditor = Pick<Editor, 'getLine' | 'posToOffset'> & {
+  cm?: {state?: unknown};
+};
+
+export function editorHighlight(
+  editor: HighlightEditor,
+  first: EditorPosition,
+  last: EditorPosition,
+  text: string,
+  language?: () => MarkdownLanguage,
+) {
+  const start = editor.posToOffset(first);
+  const stop = editor.posToOffset(last);
+  const lastLine = editor.getLine(last.line);
+  const syntax = markdownSyntax(
+    editor.cm?.state,
+    language,
+    start,
+    stop,
+    start - first.ch,
+    stop - last.ch + lastLine.length,
+  );
+  if (!syntax && inCodeFence(editor, first.line, last.line)) return;
+  return highlightChange(
+    editor.getLine(first.line),
+    first.ch,
+    lastLine,
+    last.ch,
+    text,
+    syntax,
+  );
 }

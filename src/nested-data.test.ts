@@ -3,13 +3,16 @@ import {readFileSync} from 'node:fs';
 import {test} from 'node:test';
 import type {AllCanvasNodeData, CanvasData} from 'obsidian/canvas';
 import {
+  checkParentSource,
   childPath,
+  createCheckedCanvas,
   isEntry,
   pinned,
   replaceParent,
   sameData,
   sameGraph,
 } from './nested-data';
+import {parentHistory} from './parent-history';
 import type {BoardEdit} from './nested-data';
 import {
   entryFor,
@@ -163,6 +166,65 @@ void test('two parents read current pins in source order, including a terminal l
     assert.throws(() => pinned(raw));
 });
 
+void test('preflight accepts native defaults and unsaved edits already tracked by Canvas', () => {
+  const raw = JSON.stringify(before);
+  const edited = structuredClone(before);
+  Object.assign(edited.nodes[1], {x: 77, text: 'New answer'});
+  Object.assign(edited.edges[0], {fromSide: 'top', toEnd: 'arrow'});
+  checkParentSource(raw, raw, edited);
+  // A pin can be removed and a card deleted before the debounced disk write.
+  delete edited.nodes[1].canvasLodPreview;
+  edited.nodes.shift();
+  edited.edges = [];
+  checkParentSource(raw, raw, edited, structuredClone(edited));
+  checkParentSource('', '', edited);
+  assert.throws(
+    () => checkParentSource(raw, 'external', edited),
+    /External edit/,
+  );
+});
+
+void test('matching cached text cannot conceal records skipped or merged on load', () => {
+  const node = before.nodes[0];
+  const edge = before.edges[0];
+  for (const invalid of [
+    null,
+    [],
+    {nodes: null},
+    {edges: false},
+    {nodes: [...before.nodes, {...node, id: 'other', type: 'unknown'}]},
+    {nodes: [...before.nodes, node]},
+    {edges: [edge, edge]},
+    {edges: [{...edge, id: node.id}]},
+    {edges: [{...edge, toNode: 'missing'}]},
+    {edges: [edge, {...edge, id: 'edge2', fromNode: edge.id}]},
+  ]) {
+    const raw = JSON.stringify(
+      invalid && !Array.isArray(invalid) ? {...before, ...invalid} : invalid,
+    );
+    assert.throws(() => checkParentSource(raw, raw, before, before));
+  }
+});
+
+void test('loaded records, endpoints and extensions must survive live serialization', () => {
+  const model = structuredClone(before);
+  model.edges[0].custom = {type: 'extension'};
+  const raw = JSON.stringify(model);
+  for (const lose of [
+    (d: CanvasData) => d.nodes.pop(),
+    (d: CanvasData) => d.edges.pop(),
+    (d: CanvasData) => Object.assign(d.nodes[0], {type: 'text'}),
+    (d: CanvasData) => Object.assign(d.edges[0], {fromNode: 't'}),
+    (d: CanvasData) => delete d.nodes[1].canvasLodMarginNotes,
+    (d: CanvasData) => delete d.edges[0].custom,
+    (d: CanvasData) => delete d.annotations,
+  ]) {
+    const live = structuredClone(model);
+    lose(live);
+    assert.throws(() => checkParentSource(raw, raw, live, model), /Missing/);
+  }
+});
+
 function transaction() {
   let board = structuredClone(before);
   const writes: CanvasData[] = [];
@@ -291,6 +353,88 @@ void test('an external disk revision or a later edit during the rollback check s
     await assert.rejects(replaceParent(edit, before, after), /Save failed/);
     assert.deepEqual(writes, changed === 'neither' ? [after, before] : [after]);
     assert.equal(begins, 1);
+  }
+});
+
+void test('an incomplete rollback never writes a second partial graph to disk', async () => {
+  const {edit, saves} = transaction();
+  const replace = edit.replace;
+  edit.replace = data => {
+    data.nodes.shift();
+    replace(data);
+  };
+  const copies: CanvasData[] = [];
+  edit.recover = async snapshot => {
+    copies.push(snapshot);
+  };
+  await assert.rejects(
+    replaceParent(edit, before, after),
+    /Check original canvas/,
+  );
+  assert.deepEqual(saves, []);
+  assert.deepEqual(copies, [before]);
+});
+
+void test('the child content, path and identity are checked again after saving the parent', async () => {
+  for (const change of ['none', 'deleted', 'replaced', 'renamed', 'modified']) {
+    const {edit, saves} = transaction();
+    const path = 'child.canvas';
+    const child = {path};
+    let indexed: {path: string} | null = child;
+    let data = 'original';
+    let reads = 0;
+    const vault = {
+      create: async () => child,
+      read: async () => {
+        reads++;
+        return data;
+      },
+      getAbstractFileByPath: () => indexed,
+    } as unknown as Parameters<typeof createCheckedCanvas>[0];
+    edit.verifyChild = await createCheckedCanvas(vault, path, data);
+    const save = edit.save;
+    edit.save = async () => {
+      const saved = await save();
+      if (change === 'deleted') indexed = null;
+      if (change === 'replaced') indexed = {path};
+      if (change === 'renamed') child.path = 'moved.canvas';
+      if (change === 'modified') data = 'new edit';
+      return saved;
+    };
+    if (change === 'none') {
+      await replaceParent(edit, before, after);
+      assert.deepEqual(saves, [after]);
+    } else {
+      await assert.rejects(replaceParent(edit, before, after), /Child changed/);
+      assert.deepEqual(saves, [after, before]);
+      assert.deepEqual(edit.read(), before);
+    }
+    assert.equal(reads, 2);
+  }
+});
+
+void test('a child conflict with a later parent edit keeps an independent original snapshot', async () => {
+  for (const change of ['view', 'disk', 'read failure']) {
+    const {edit, saves} = transaction();
+    edit.verifyChild = async () => {
+      if (change === 'view') edit.read().nodes[0].x = 99;
+      throw new Error('Missing child');
+    };
+    edit.mayRestore = async () => {
+      if (change === 'read failure') throw new Error('Disk unavailable');
+      return change !== 'disk';
+    };
+    const copies: CanvasData[] = [];
+    edit.recover = async snapshot => {
+      copies.push(snapshot);
+    };
+    await assert.rejects(
+      replaceParent(edit, before, after),
+      /Missing child|Disk unavailable/,
+    );
+    assert.deepEqual(saves, [after]);
+    assert.deepEqual(copies, [before]);
+    if (change === 'view') assert.equal(edit.read().nodes[0].x, 99);
   }
 });
 
@@ -460,4 +604,121 @@ void test('a card that rejects both writes cannot prevent rollback on other card
   assert.deepEqual(group.getData(), before.nodes[0]);
   assert.deepEqual(entry.getData(), portal);
   assert.deepEqual(steps, ['history']);
+});
+
+void test('graph checks compare nested extensions and reject duplicate records', () => {
+  assert.ok(sameData([{a: undefined, b: [1, undefined]}], [{b: [1, null]}]));
+  assert.ok(!sameData([{a: 2}], [{a: 2, b: null}]));
+  assert.ok(!sameData({x: {a: 1}}, {x: {a: 2}}));
+  const duplicate = {...before, nodes: [before.nodes[1], before.nodes[1]]};
+  assert.ok(!sameGraph(duplicate, before));
+  assert.ok(!sameGraph(before, duplicate));
+  const edges = [before.edges[0], {...before.edges[0], id: 'second'}];
+  const reordered = {...before, edges: [...edges].reverse()};
+  assert.ok(sameGraph(reordered, {...before, edges}));
+  assert.ok(!sameGraph({...before, edges: [edges[0], edges[0]]}, reordered));
+  assert.ok(!sameGraph({...before, annotations: {version: 1}}, before));
+});
+
+void test('a failed save cannot roll back across a change in imported order or nested fields', async () => {
+  for (const change of ['stack', 'extension']) {
+    const {edit, writes} = transaction();
+    edit.replace = data => {
+      data.nodes.reverse();
+      writes.push(data);
+      edit.read = () => data;
+    };
+    edit.save = async () => {
+      if (change === 'stack') edit.read().nodes.reverse();
+      else (edit.read().edges[0].canvasLodToNodes as string[]).push('newer');
+      throw new Error('Write failed');
+    };
+    await assert.rejects(replaceParent(edit, before, after), /Write failed/);
+    assert.equal(writes.length, 1);
+    assert.deepEqual(after.edges[0].canvasLodToNodes, ['t']);
+  }
+});
+
+function withHistory(current: number) {
+  const {edit} = transaction();
+  const entries = [before, before, before].map((d, i) => ({...d, cursor: i}));
+  const history = {data: [...entries] as CanvasData[], current};
+  const host = {
+    data: before,
+    history,
+    requestSave(push = true) {
+      this.data = structuredClone(edit.read());
+      if (push) pending = this.data;
+    },
+    requestPushHistory: {
+      run() {
+        if (!pending) return;
+        history.data.length = history.current + 1;
+        history.data.push(pending);
+        if (history.data.length > 3) history.data.shift();
+        history.current = history.data.length - 1;
+        pending = undefined;
+      },
+    },
+  };
+  let pending: CanvasData | undefined;
+  const save = parentHistory(host);
+  edit.begin = () => host.requestPushHistory.run();
+  edit.save = async restoring => {
+    save(restoring);
+    return structuredClone(edit.read());
+  };
+  return {host, edit, history, entries};
+}
+
+void test('a rolled-back parent save preserves redo and entries evicted at capacity', async () => {
+  for (const cursor of [0, 1, 2]) {
+    const {edit, history, entries, host} = withHistory(cursor);
+    edit.verifyChild = async () => {
+      await Promise.resolve();
+      host.requestPushHistory.run();
+      assert.deepEqual(history.data[history.current], after);
+      throw new Error('Missing child');
+    };
+    await assert.rejects(replaceParent(edit, before, after), /Missing child/);
+    host.requestPushHistory.run();
+    assert.equal(history.current, cursor);
+    assert.deepEqual(history.data, entries);
+    assert.deepEqual(host.data, before);
+  }
+});
+
+void test('input while saving gets its own undo step and later history is never overwritten', async () => {
+  for (const changed of [false, true]) {
+    const {host, edit, history} = withHistory(0);
+    const save = edit.save;
+    edit.save = async restoring => {
+      const saved = await save(restoring);
+      if (!restoring) {
+        const next = {...edit.read(), annotations: {version: 3}};
+        edit.replace(next);
+        host.requestSave();
+        if (changed) throw new Error('Failure with live edits');
+      }
+      return saved;
+    };
+    const transaction = replaceParent(edit, before, after);
+    if (changed) await assert.rejects(transaction, /Failure with live edits/);
+    else await transaction;
+    host.requestPushHistory.run();
+    assert.equal(history.current, 2);
+    assert.deepEqual(history.data[1], after);
+    assert.deepEqual(history.data[2].annotations, {version: 3});
+  }
+});
+
+void test('replacing a history entry during verification disarms history rollback', async () => {
+  const {edit, history} = withHistory(0);
+  const peer = {...before, annotations: {peer: 1}};
+  edit.verifyChild = async () => {
+    history.data[0] = peer;
+    throw new Error('Missing child');
+  };
+  await assert.rejects(replaceParent(edit, before, after), /Missing child/);
+  assert.equal(history.data[0], peer);
 });

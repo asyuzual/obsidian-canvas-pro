@@ -1,4 +1,5 @@
 import {label} from './language';
+import {checkDrawingAPI, DrawingLoad, notReady} from './drawing-load';
 import {drawingCloser} from './drawing-save';
 import type {DrawingView} from './drawing-save';
 import {attempt, Cleanup} from './lifecycle';
@@ -6,6 +7,7 @@ import {WorkspaceSplit} from 'obsidian';
 import type {App, TFile, View, Workspace, WorkspaceLeaf} from 'obsidian';
 
 interface EditingView extends View, DrawingView {
+  file?: TFile | null;
   isLoaded?: boolean;
   consumeOwnWriteReloadSuppression?(): boolean;
   requestExternalSynchronization?(file: TFile): void;
@@ -21,6 +23,7 @@ const EmbeddedSplit = WorkspaceSplit as unknown as new (
 const editing = new WeakSet<TFile>();
 
 export interface DrawingEditor {
+  check(): void;
   close(dispose?: boolean): Promise<string | undefined>;
 }
 
@@ -42,7 +45,9 @@ export async function mountDrawingEditor(
   host: HTMLElement,
   file: TFile,
   panel: Cleanup,
+  loading = new DrawingLoad(panel),
 ): Promise<DrawingEditor> {
+  loading.check();
   if (editing.has(file))
     throw new Error(
       label(
@@ -52,12 +57,9 @@ export async function mountDrawingEditor(
     );
   const {workspace, vault} = app;
   const resources = new Cleanup();
-  // A canvas can close while the leaf is still waiting for Excalidraw.
-  // Once mounted, only close() may detach the leaf, after saving or preserving a recovery copy.
-  let mounted = false;
-  panel.add(() => {
-    if (!mounted) resources.dispose();
-  });
+  // Until the panel accepts input its cleanup owns the leaf. Afterwards
+  // the panel can only be disposed following a successful close or recovery.
+  panel.add(() => resources.dispose());
   editing.add(file);
   resources.add(() => editing.delete(file));
   try {
@@ -76,45 +78,43 @@ export async function mountDrawingEditor(
       )
         workspace.setActiveLeaf(canvasLeaf, {focus: false});
     });
-    await leaf.setViewState(
-      {
-        type: 'excalidraw',
-        state: {file: file.path, mode: 'edit', zoomToFit: true},
-        active: false,
-      },
-      {history: false, focus: false},
+    const path = file.path;
+    await loading.wait(
+      leaf.setViewState(
+        {
+          type: 'excalidraw',
+          state: {file: file.path, mode: 'edit', zoomToFit: true},
+          active: false,
+        },
+        {history: false, focus: false},
+      ),
     );
+    loading.check();
     if (host.isConnected && typeof leaf.loadIfDeferred === 'function')
-      await leaf.loadIfDeferred();
+      await loading.wait(leaf.loadIfDeferred());
     const view = leaf.view as EditingView;
-    const win = host.ownerDocument.defaultView!;
-    const deadline = Date.now() + 20000;
-    while (true) {
+    function checkView() {
       if (
         !host.isConnected ||
+        file.path !== path ||
+        vault.getAbstractFileByPath(path) !== file ||
         leaf.view !== view ||
         view.getViewType() !== 'excalidraw' ||
-        Date.now() >= deadline
+        (view.file && view.file !== file)
       )
-        throw new Error(
-          label(
-            'Excalidraw 绘图编辑器尚未就绪。',
-            'The Excalidraw editor is not ready yet.',
-          ),
-        );
-      if (view.isLoaded !== false && view.excalidrawAPI) break;
-      await new Promise<void>(resolve => win.setTimeout(resolve, 50));
+        throw notReady();
     }
-    if (
-      typeof view.saveWithOutcome !== 'function' &&
-      typeof view.save !== 'function'
-    )
-      throw new Error(
-        label(
-          '当前 Excalidraw 版本未提供绘图保存接口。',
-          'This version of Excalidraw does not support saving drawings here.',
-        ),
-      );
+    function check() {
+      checkView();
+      checkDrawingAPI(view, file);
+    }
+    while (view.isLoaded === false || !view.excalidrawAPI) {
+      loading.check();
+      checkView();
+      await loading.wait(new Promise<void>(resolve => setTimeout(resolve, 50)));
+    }
+    loading.check();
+    check();
     attempt('Excalidraw default tool', () =>
       view.excalidrawAPI?.setActiveTool?.({type: 'freedraw'}),
     );
@@ -131,8 +131,10 @@ export async function mountDrawingEditor(
       });
       resources.add(() => vault.offref(ref));
     }
-    mounted = true;
-    return {close: drawingCloser(view, vault, file, () => resources.dispose())};
+    return {
+      check,
+      close: drawingCloser(view, vault, file, () => resources.dispose()),
+    };
   } catch (error) {
     resources.dispose();
     throw error;

@@ -8,7 +8,7 @@ function canvasPath(value: unknown): value is string {
   return identifier(value) && /\.canvas$/i.test(value);
 }
 
-function validNode(node: CanvasData['nodes'][number]) {
+export function validNode(node: CanvasData['nodes'][number]) {
   const {x, y, width, height} = node;
   if (
     ![x, y, width, height, x + width, y + height].every(Number.isFinite) ||

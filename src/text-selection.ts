@@ -1,11 +1,11 @@
-import type {Editor} from 'obsidian';
+import type {App, Editor} from 'obsidian';
 import {Notice} from 'obsidian';
 import {iconButton} from './tool-button';
 import {addExcerpt} from './excerpt';
 import {label} from './language';
 import {attempt} from './lifecycle';
 import {installMarginPanel} from './margin-panel';
-import {highlightChange} from './highlight';
+import {editorHighlight} from './highlight';
 import {selectionPosition, visibleSelection} from './selection-position';
 
 export interface Source {
@@ -81,13 +81,13 @@ function position(
   return true;
 }
 
-export function installTextTools(canvas: unknown) {
+export function installTextTools(canvas: unknown, app?: App) {
   const board = canvas as TextBoard;
   const host = board?.wrapperEl;
   const win = host?.ownerDocument.defaultView;
   if (!win || !board.nodes?.get || !board.canvasEl || !board.selection)
     return null;
-  const margins = installMarginPanel(board);
+  const margins = installMarginPanel(board, app);
   let pending = 0;
   const bar = host.ownerDocument.createElement('div');
   bar.className = 'canvas-lod-selection-tools';
@@ -120,13 +120,7 @@ export function installTextTools(canvas: unknown) {
     if (action === 'highlight') {
       const first = editor.getCursor('from');
       const last = editor.getCursor('to');
-      const change = highlightChange(
-        editor.getLine(first.line),
-        first.ch,
-        editor.getLine(last.line),
-        last.ch,
-        text,
-      );
+      const change = editorHighlight(editor, first, last, text);
       editor.focus();
       if (!change) {
         new Notice(

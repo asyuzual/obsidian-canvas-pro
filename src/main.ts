@@ -1,10 +1,13 @@
 import {label, setReleaseLanguage} from './language';
-import {Notice, Plugin, apiVersion, getLanguage} from 'obsidian';
+import {Menu, Notice, Plugin, apiVersion, getLanguage} from 'obsidian';
 import type {Command, View} from 'obsidian';
+import {cardCaret} from './card-caret';
+import {codeEditor} from './code-editor';
 import {registerCardActions} from './card-menu';
 import {canvasOf, CanvasSession, getHost} from './canvas-session';
 import {supportsCardCopy, supportsCardDuplicate} from './card-actions';
 import {attempt} from './lifecycle';
+import {installDirectionMenus} from './direction-menu';
 import {canAddSticky} from './sticky-note';
 import {newSticky} from './sticky-tool';
 import {formatProbe} from './probe';
@@ -84,6 +87,7 @@ export default class CanvasLodPlugin extends Plugin {
   private readonly nav = new NestedNavigation();
   private readonly memory = new RecallMemory(this);
   private readonly sessions = new Map<View, CanvasSession>();
+  private directions?: ReturnType<typeof installDirectionMenus>;
   private stopped = false;
 
   private currentView() {
@@ -118,6 +122,21 @@ export default class CanvasLodPlugin extends Plugin {
     if (BILINGUAL_RELEASE)
       setReleaseLanguage(attempt('language', () => getLanguage()) ?? 'en');
     void this.memory.load();
+    attempt('card caret', () => this.registerEditorExtension(cardCaret()));
+    attempt('code block editor', () =>
+      this.registerEditorExtension(codeEditor()),
+    );
+    this.directions = attempt('line direction menu', () =>
+      installDirectionMenus(Menu.prototype, () => {
+        new Notice(
+          label(
+            '无法反转箭头，请检查连线和画布锁定状态。',
+            'Cannot reverse the arrow. Check the connection and the canvas lock.',
+          ),
+        );
+      }),
+    );
+    if (this.directions) this.register(this.directions.destroy);
     attempt('card actions', () =>
       registerCardActions(this, (menu, board, unchanged) => {
         const view = this.currentView();
@@ -291,7 +310,14 @@ export default class CanvasLodPlugin extends Plugin {
         if (host.layer || host.canvas)
           this.sessions.set(
             view,
-            new CanvasSession(this.app, view, host, this.memory, this.nav),
+            new CanvasSession(
+              this.app,
+              view,
+              host,
+              this.memory,
+              this.nav,
+              this.directions,
+            ),
           );
       });
     }

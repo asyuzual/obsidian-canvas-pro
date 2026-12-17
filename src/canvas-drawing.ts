@@ -4,6 +4,7 @@ import {Notice, TFile, moment, parseLinktext} from 'obsidian';
 import type {App, FileView} from 'obsidian';
 import {mountDrawingEditor, supportsDrawingEditor} from './drawing-editor';
 import {attempt, Cleanup} from './lifecycle';
+import {DrawingLoad, drawingTarget, notReady} from './drawing-load';
 
 interface DrawingNode {
   id: string;
@@ -149,6 +150,9 @@ export class CanvasDrawings {
   async start() {
     if (this.busy || this.disposed) return;
     this.busy = true;
+    const resources = new Cleanup();
+    this.pending = resources;
+    const loading = new DrawingLoad(resources);
     let created: TFile | undefined;
     try {
       const c = this.canvas;
@@ -170,17 +174,16 @@ export class CanvasDrawings {
             'Select one card or click an empty spot on the canvas to draw.',
           ),
         );
-      let node = c.selection.values().next().value as DrawingNode | undefined;
+      const node = c.selection.values().next().value as DrawingNode | undefined;
       if (
         node &&
         (typeof node.getData !== 'function' ||
           typeof node.nodeEl?.getBoundingClientRect !== 'function')
       )
         throw unsupported();
-      const note = node?.file;
-      const data = node?.getData();
       const source = this.view.file;
       if (!source) return;
+      const data = node?.getData();
       if (
         node &&
         (c.nodes.get(node.id) !== node ||
@@ -201,7 +204,9 @@ export class CanvasDrawings {
         c.deselectAll();
         c.selectOnly(node);
       }
+      const note = node?.file;
       const sourcePath = note?.path ?? source.path;
+      let insert: ((check: () => void) => Promise<DrawingNode>) | undefined;
       let file = node && existingDrawing(this.app, plugin, node, sourcePath);
       if (!file) {
         if (
@@ -227,7 +232,8 @@ export class CanvasDrawings {
           if (
             typeof this.app.fileManager?.generateMarkdownLink !== 'function' ||
             (note
-              ? typeof this.app.vault.process !== 'function'
+              ? typeof this.app.vault.process !== 'function' ||
+                typeof this.app.vault.read !== 'function'
               : typeof c.requestSave !== 'function')
           )
             throw unsupported();
@@ -240,61 +246,120 @@ export class CanvasDrawings {
         const pos = node ? undefined : c.posCenter!();
         if (!node && (!Number.isFinite(pos?.x) || !Number.isFinite(pos?.y)))
           throw unsupported();
-        created = file = await plugin.createDrawing(
-          label('手绘 ', 'Drawing ') +
-            moment().format('YYYY-MM-DD HH.mm.ss') +
-            '.excalidraw.md',
+        const {vault} = this.app;
+        const original = drawingTarget(node, source, c, path =>
+          vault.getAbstractFileByPath(path),
         );
-        if (
-          this.disposed ||
-          this.view.file !== source ||
-          c.readonly ||
-          (node && (c.nodes.get(node.id) !== node || node.file !== note))
-        )
-          throw new Error(
-            label(
-              '原来的画布或卡片已关闭。',
-              'The original canvas or card has been closed.',
-            ),
-          );
-        if (node) {
-          const embed =
-            '!' + this.app.fileManager.generateMarkdownLink(file, sourcePath);
-          const append = (text: string) => {
-            if (!text || text.endsWith('\n\n')) return text + embed;
-            return text + (text.endsWith('\n') ? '\n' : '\n\n') + embed;
+        const checkTarget = () => {
+          loading.check();
+          original(this.view.file);
+        };
+        const text = node?.getData().text ?? '';
+        const before = note ? await loading.wait(vault.read(note)) : undefined;
+        checkTarget();
+        const drawing = await loading.wait(
+          plugin
+            .createDrawing(
+              label('手绘 ', 'Drawing ') +
+                moment().format('YYYY-MM-DD HH.mm.ss') +
+                '.excalidraw.md',
+            )
+            .then(result => {
+              created = result;
+              // Excalidraw can still create the file after a timeout or unload.
+              if (loading.cancelled) showError(notReady(), result);
+              return result;
+            }),
+        );
+        file = drawing;
+        checkTarget();
+        insert = async checkEditor => {
+          const check = () => {
+            checkTarget();
+            checkEditor();
           };
-          if (note) await this.app.vault.process(note, append);
-          else {
-            node.setText!(append(node.getData().text ?? ''));
-            c.requestSave!();
+          check();
+          if (!node) {
+            return c.createFileNode!({
+              file: drawing,
+              pos: pos!,
+              position: 'center',
+              size: {width: 640, height: 440},
+            });
           }
-        } else {
-          node = c.createFileNode!({
-            file,
-            pos: pos!,
-            position: 'center',
-            size: {width: 640, height: 440},
-          });
-        }
+          const embed =
+            '!' +
+            this.app.fileManager.generateMarkdownLink(drawing, sourcePath);
+          const append = (value: string) => {
+            if (!value || value.endsWith('\n\n')) return value + embed;
+            return value + (value.endsWith('\n') ? '\n' : '\n\n') + embed;
+          };
+          if (note) {
+            let committed = false;
+            const write = vault.process(note, current => {
+              // process can wait behind another writer. Revalidate under
+              // the vault lock, even if mtime and byte size are unchanged.
+              check();
+              if (current !== before)
+                throw new Error(
+                  label(
+                    '笔记内容已更改，请重试。',
+                    'The note has changed. Try again.',
+                  ),
+                );
+              committed = true;
+              return append(current);
+            });
+            try {
+              await loading.wait(write);
+            } catch (error) {
+              // Once the vault accepts the new text only it can report
+              // whether the write succeeded. Never race a second write.
+              if (!committed) throw error;
+              await write;
+            }
+          } else {
+            check();
+            const next = append(text);
+            try {
+              node.setText!(next);
+              c.requestSave!();
+            } catch (error) {
+              // Never roll back a concurrent edit or a replacement card.
+              attempt('Undo drawing link', () => {
+                if (
+                  !this.disposed &&
+                  this.view.file === source &&
+                  !c.readonly &&
+                  c.nodes.get(node.id) === node &&
+                  !node.isEditing &&
+                  node.getData().text === next
+                )
+                  node.setText!(text);
+              });
+              throw error;
+            }
+          }
+          return node;
+        };
       }
-      if (
-        !this.disposed &&
-        node &&
-        this.view.file === source &&
-        c.nodes.get(node.id) === node
-      )
-        await this.open(node, file);
+      await this.open(node, file, resources, loading, insert);
     } catch (err) {
-      showError(err, created);
+      if (!this.finish) resources.dispose();
+      if (!this.disposed || created) showError(err, created);
     } finally {
+      this.pending = undefined;
       if (!this.finish) this.busy = false;
     }
   }
 
-  private async open(node: DrawingNode, file: TFile) {
-    const resources = new Cleanup();
-    this.pending = resources;
+  private async open(
+    node: DrawingNode | undefined,
+    file: TFile,
+    resources: Cleanup,
+    loading: DrawingLoad,
+    insert?: (check: () => void) => Promise<DrawingNode>,
+  ) {
     try {
       const parent = this.view.contentEl;
       const panel = parent.createDiv({
@@ -310,9 +375,15 @@ export class CanvasDrawings {
       });
       done.disabled = true;
       const host = panel.createDiv({cls: 'canvas-lod-drawing-host'});
+      host.inert = true;
       const place = () => {
         const area = parent.getBoundingClientRect();
-        const anchor = node.nodeEl.getBoundingClientRect();
+        const anchor = node?.nodeEl.getBoundingClientRect() ?? {
+          width: 640,
+          height: 440,
+          left: area.left + (area.width - 640) / 2,
+          top: area.top + (area.height - 440) / 2,
+        };
         const width = Math.min(
           Math.max(1, area.width - 8),
           Math.max(420, anchor.width),
@@ -349,7 +420,8 @@ export class CanvasDrawings {
       const invalid = () =>
         this.disposed ||
         this.view.file !== canvasFile ||
-        this.canvas.nodes.get(node.id) !== node ||
+        this.canvas.readonly ||
+        (node && this.canvas.nodes.get(node.id) !== node) ||
         this.app.vault.getAbstractFileByPath(file.path) !== file;
       const checkTarget = () => {
         if (attempt('Drawing target', invalid) === false) return;
@@ -380,8 +452,8 @@ export class CanvasDrawings {
         host,
         file,
         resources,
+        loading,
       );
-      this.pending = undefined;
       let retry: Notice | undefined;
       let closing: ReturnType<typeof editor.close> | undefined;
       const close = async (dispose = false) => {
@@ -460,18 +532,23 @@ export class CanvasDrawings {
           this.busy = false;
         }
       };
-      this.finish = close;
-      if (invalid()) await close(true).catch(showError);
-      else {
-        done.disabled = false;
-        done.addEventListener('click', () => void close().catch(showError));
+      done.addEventListener('click', () => void close().catch(showError));
+      loading.check();
+      editor.check();
+      if (invalid()) throw notReady();
+      if (insert) {
+        node = await insert(editor.check);
+        editor.check();
+        if (!node || loading.cancelled || invalid()) throw notReady();
+        attempt('Drawing position', place);
       }
+      done.disabled = false;
+      this.pending = undefined;
+      this.finish = close;
+      host.inert = false;
     } catch (err) {
       if (this.finish) await this.finish(true).catch(showError);
-      else resources.dispose();
       throw err;
-    } finally {
-      this.pending = undefined;
     }
   }
 }

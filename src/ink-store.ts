@@ -1,4 +1,5 @@
 import {attempt, Cleanup} from './lifecycle';
+import {sameData} from './json-data';
 import {isTextAnchor} from './text-anchor';
 import type {Point, TextAnchor} from './text-anchor';
 
@@ -136,9 +137,27 @@ function read(record: JsonRecord) {
   return strokes;
 }
 
+// A reused ID must never erase another version of a mark. Compare only
+// stored ink, leaving unrelated text and card metadata free to change.
+function matchesStroke(entry: JsonRecord, stroke: InkStroke) {
+  return (
+    isStroke(entry) &&
+    entry.width === stroke.width &&
+    (entry.points === stroke.points || sameData(entry.points, stroke.points)) &&
+    sameData(
+      entry.textAnchor,
+      stroke.nodeId === undefined ? undefined : stroke.textAnchor,
+    )
+  );
+}
+
 /** A deferred editor keeps only the last edit per stroke ID. Merge those
  * distinct IDs in one pass without mutating a duplicated card's ink. */
-function edit(record: JsonRecord, edits: readonly PeerEdit[]) {
+function edit(
+  record: JsonRecord,
+  edits: readonly PeerEdit[],
+  deferred: boolean,
+) {
   const field = record[FIELD];
   if (field !== undefined && !isInkField(field)) return;
   const pending = new Map(edits.map(edit => [edit.stroke.id, edit]));
@@ -153,7 +172,7 @@ function edit(record: JsonRecord, edits: readonly PeerEdit[]) {
       if (change?.adding === false) {
         if (removals.has(entry.id)) return;
         removals.add(entry.id);
-        continue;
+        if (!deferred || matchesStroke(entry, change.stroke)) continue;
       }
       if (change) pending.delete(entry.id);
     }
@@ -249,8 +268,10 @@ type WatchPeer = (id: Owner, resume: () => void) => () => void;
 interface PeerEdit {
   stroke: InkStroke;
   adding: boolean;
-  // A source may reload, undo or close before this editor finishes.
-  revision: {canvas?: InkCanvas};
+  // Closing a source releases its canvas without retracting saved deltas.
+  source: {canvas?: InkCanvas};
+  superseded?: boolean;
+  addedThenErased?: boolean;
 }
 
 interface WaitingPeer {
@@ -260,20 +281,27 @@ interface WaitingPeer {
   stop?: () => void;
 }
 
+interface PeerSnapshot {
+  file: unknown;
+  data: JsonRecord;
+  slots: Map<string, number>;
+}
+
 export class InkStore {
   private readonly listeners = new Set<Listener>();
   private readonly cleanup = new Cleanup();
   private pending: Set<Owner> | null | undefined;
   private replacing = false;
+  private mirrored?: PeerSnapshot;
 
   private readonly waiting = new Map<Owner, WaitingPeer>();
-  private revision: PeerEdit['revision'];
+  private readonly source: PeerEdit['source'];
 
   constructor(
     private readonly canvas: InkCanvas,
     private readonly watchPeer?: WatchPeer,
   ) {
-    this.revision = {canvas};
+    this.source = {canvas};
     // Saving already serializes the board in Obsidian. Moving, resizing or
     // editing ordinary cards does not change ink. Track actual changes instead.
     try {
@@ -300,6 +328,8 @@ export class InkStore {
       return;
     }
     const wrapped = (...args: unknown[]) => {
+      // Includes additive imports and undo, even when they reuse IDs.
+      this.mirrored = undefined;
       if (this.replacing)
         return Reflect.apply(previous, canvas, args) as unknown;
       this.replacing =
@@ -307,8 +337,13 @@ export class InkStore {
       try {
         const result = Reflect.apply(previous, canvas, args) as unknown;
         const data = args[0];
+        if (key === 'importData') {
+          attempt('verify queued ink', () =>
+            this.reconcile(data, this.replacing),
+          );
+        }
         if (this.replacing) {
-          this.resetPeers();
+          this.cancelWaiting();
           this.invalidate(null);
         } else if (key === 'importData') {
           if (this.listeners.size) this.imported(data);
@@ -435,6 +470,7 @@ export class InkStore {
         const next = withLegacyAnchors(node.getData(), matches);
         if (!next) return;
         if (!changed.size) c.requestPushHistory.run();
+        this.mirrored = undefined;
         node.setData(next);
         changed.set(id, matches);
         this.invalidate(id);
@@ -448,11 +484,11 @@ export class InkStore {
     return changed;
   }
 
-  private write(id: Owner, edits: readonly PeerEdit[]) {
+  private write(id: Owner, edits: readonly PeerEdit[], deferred = false) {
     const c = this.canvas;
     const node = id === undefined ? undefined : c.nodes.get(id);
     if (id !== undefined && !writable(node)) return false;
-    const next = edit(node ? node.getData() : c.data, edits);
+    const next = edit(node ? node.getData() : c.data, edits, deferred);
     if (!next) return false;
     c.requestPushHistory.run();
     if (!c.history.data.length) c.pushHistory(c.getData());
@@ -468,17 +504,113 @@ export class InkStore {
     if (pending?.stop) attempt('ink edit watcher', pending.stop);
   }
 
-  private resetPeers() {
-    delete this.revision.canvas;
-    this.revision = {canvas: this.canvas};
+  private cancelWaiting() {
     for (const id of this.waiting.keys()) this.cancelPeer(id);
   }
 
-  private mirror(id: Owner, edits: readonly PeerEdit[]) {
-    if (!this.write(id, edits)) return;
+  // A full import can be a reload, a partial undo, or a redo. Recheck
+  // only deltas waiting in sibling panes. Never retain the imported graph
+  // or serialize the source again. Board data is assigned after importData.
+  private reconcile(data: unknown, replace: boolean) {
+    const pending = new Map<Owner, Set<PeerEdit>>();
+    for (const peer of stores) {
+      if (peer === this) continue;
+      for (const [id, batch] of peer.waiting) {
+        for (const change of batch.edits.values()) {
+          if (change.source !== this.source) continue;
+          if (replace) change.superseded = true;
+          if (batch.file !== this.canvas.view.file) continue;
+          let edits = pending.get(id);
+          if (!edits) pending.set(id, (edits = new Set()));
+          edits.add(change);
+        }
+      }
+    }
+    if (!pending.size || !isRecord(data)) return;
+    const check = (id: Owner, owner: JsonRecord) => {
+      const edits = pending.get(id);
+      if (!edits) return;
+      const field = owner[FIELD];
+      const marks = new Map<string, JsonRecord | null>();
+      if (isInkField(field)) {
+        for (const mark of field.strokes)
+          if (isRecord(mark) && typeof mark.id === 'string')
+            marks.set(mark.id, marks.has(mark.id) ? null : mark);
+      } else if (field !== undefined) {
+        for (const change of edits) change.superseded = true;
+        return;
+      }
+      for (const change of edits) {
+        const mark = marks.get(change.stroke.id);
+        // Undoing a queued erasure can expose an addition that this pane
+        // never received. In that case the snapshot picks the direction.
+        if (change.addedThenErased) change.adding = mark !== undefined;
+        change.superseded = change.adding
+          ? !mark || !matchesStroke(mark, change.stroke)
+          : mark !== undefined;
+      }
+    };
+    if (replace) check(undefined, data);
+    pending.delete(undefined);
+    if (pending.size && Array.isArray(data.nodes)) {
+      for (const node of data.nodes)
+        if (isRecord(node) && typeof node.id === 'string') check(node.id, node);
+    }
+  }
+
+  // The user can start manipulating a different card before Canvas saves it.
+  invalidatePeerSnapshot() {
+    this.mirrored = undefined;
+  }
+
+  // Native saves replace canvas.data. Between saves keep this pane's own
+  // node order, edges and metadata. Copy only the array of references and
+  // read back the changed card so earlier undo entries remain immutable.
+  private peerSnapshot(id: Owner, previous?: PeerSnapshot): PeerSnapshot {
     const c = this.canvas;
-    c.data = c.getData();
+    const {file} = c.view;
+    const nodes: unknown = c.data.nodes;
+    if (
+      previous &&
+      previous.file === file &&
+      previous.data.nodes === nodes &&
+      Array.isArray(nodes) &&
+      nodes.length === c.nodes.size &&
+      previous.slots.size === nodes.length
+    ) {
+      if (id === undefined) return {...previous, data: c.data};
+      const index = previous.slots.get(id);
+      const entry: unknown = index === undefined ? undefined : nodes[index];
+      if (index !== undefined && isRecord(entry) && entry.id === id) {
+        const current = c.nodes.get(id)?.getData();
+        if (current?.id === id) {
+          const copy: unknown[] = nodes.slice();
+          copy[index] = current;
+          return {...previous, data: {...c.data, nodes: copy}};
+        }
+      }
+    }
+    const data = c.getData();
+    const slots = new Map<string, number>();
+    if (Array.isArray(data.nodes)) {
+      for (const [index, node] of data.nodes.entries())
+        if (isRecord(node) && typeof node.id === 'string')
+          slots.set(node.id, index);
+    }
+    return {file, data, slots};
+  }
+
+  private mirror(id: Owner, edits: readonly PeerEdit[], deferred = false) {
+    const c = this.canvas;
+    const previous =
+      !deferred && this.mirrored?.data === c.data ? this.mirrored : undefined;
+    // A deferred editor or a partially failed write needs a fresh baseline.
+    this.mirrored = undefined;
+    if (!this.write(id, edits, deferred)) return;
+    const snapshot = this.peerSnapshot(id, previous);
+    c.data = snapshot.data;
     c.pushHistory(c.data);
+    this.mirrored = snapshot;
   }
 
   // Never call setData while the host owns an active text editor. Queue
@@ -495,9 +627,13 @@ export class InkStore {
     }
     if (id !== undefined && !owner) return;
     if (pending) {
+      const prior = pending.edits.get(change.stroke.id);
+      if (!change.adding && prior?.adding && prior.source === change.source)
+        change = {...change, addedThenErased: true};
       pending.edits.set(change.stroke.id, change);
       this.resume(id, pending);
     } else if (owner?.isEditing || c.readonly) {
+      this.mirrored = undefined;
       const batch: WaitingPeer = {
         file,
         owner,
@@ -522,16 +658,22 @@ export class InkStore {
       return this.cancelPeer(id);
     if (batch.owner?.isEditing || c.readonly) return;
     this.cancelPeer(id);
-    const edits = [...batch.edits.values()].filter(({revision}) =>
-      attempt('ink source', () => revision.canvas?.view.file === batch.file),
+    const edits = [...batch.edits.values()].filter(
+      ({source, superseded}) =>
+        !superseded &&
+        attempt(
+          'ink source',
+          () => !source.canvas || source.canvas.view.file === batch.file,
+        ),
     );
-    if (edits.length) this.mirror(id, edits);
+    if (edits.length) this.mirror(id, edits, true);
   }
 
   private change(stroke: InkStroke, adding: boolean) {
     const c = this.canvas;
     const file = c.view.file;
-    const change = {stroke, adding, revision: this.revision};
+    const change = {stroke, adding, source: this.source};
+    this.mirrored = undefined;
     if (c.readonly || !file || !this.write(stroke.nodeId, [change]))
       return false;
     this.waiting.get(stroke.nodeId)?.edits.delete(stroke.id);
@@ -547,7 +689,9 @@ export class InkStore {
   }
 
   destroy() {
-    this.resetPeers();
+    delete this.source.canvas;
+    this.mirrored = undefined;
+    this.cancelWaiting();
     this.pending = undefined;
     this.listeners.clear();
     stores.delete(this);
