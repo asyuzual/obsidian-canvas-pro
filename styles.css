@@ -138,12 +138,62 @@ html.canvas-lod-sized .mod-inside-iframe.is-live-preview .cm-content {
   }
 }
 
-/* Give ordinary Markdown highlights a solid backing on dark canvas cards. */
-.theme-dark .canvas-lod-typography .markdown-rendered mark:is(:not([data-highlight]), [data-highlight=""]),
-html.canvas-lod-sized .theme-dark .mod-inside-iframe :is(.cm-highlight, .cm-formatting-highlight):not([class*="cm-highlight-"]):not(.obsidian-search-match-highlight) {
-  --text-normal: #272310;
-  background-color: #ece833;
-  color: var(--text-normal);
+/* Paint behind the glyphs without changing line breaks or ink positions.
+   Keep tagged highlights, search results and hidden recall answers native. */
+:is(.canvas-lod-typography, .canvas-lod-margin-editor) .markdown-rendered
+  mark:not([data-highlight]:not([data-highlight=""]), [data-cif-hidden="true"], .obsidian-search-match-highlight, [style*="background"]),
+:is(html.canvas-lod-sized .mod-inside-iframe, .canvas-lod-margin-editor)
+  :is(.cm-highlight, .cm-formatting-highlight):not([class*="cm-highlight-"], .obsidian-search-match-highlight, [style*="background"]) {
+  border-radius: .2em;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+
+  /* Extend only the paint, so even a full line keeps the same wrap points
+     and caret coordinates. Follow the theme on light paper and in notes. */
+  --canvas-lod-mark-fill: var(--highlight-background, var(--text-highlight-bg, transparent));
+  --canvas-lod-mark-edge: min(.06em, 1px);
+  --canvas-lod-mark-start: calc(-1 * var(--canvas-lod-mark-edge));
+  --canvas-lod-mark-end: var(--canvas-lod-mark-edge);
+  box-shadow:
+    var(--canvas-lod-mark-start) 0 var(--canvas-lod-mark-fill),
+    var(--canvas-lod-mark-end) 0 var(--canvas-lod-mark-fill);
+
+  &:dir(rtl) {
+    --canvas-lod-mark-edge: max(-.06em, -1px);
+  }
+
+  /* Use lemon yellow on dark cards. Margin notes and light cards
+     continue to use the theme's own highlight colors. */
+  .theme-dark &:not(.canvas-lod-margin-editor *) {
+    --text-normal: #272310;
+    --bold-color: var(--text-normal);
+    --italic-color: var(--text-normal);
+    --canvas-lod-mark-fill: #eff87c;
+    background-color: var(--canvas-lod-mark-fill);
+    color: var(--text-normal);
+  }
+
+  /* Live Preview splits one highlight into several spans around bold text
+     and the visible == delimiters. Round the outside ends only. */
+  &:is(.cm-highlight, .cm-formatting-highlight) {
+    /* Hidden formatting uses two zero-width buffers and an empty widget. */
+    &:not(.cm-formatting-highlight-end):has(
+      + .cm-highlight,
+      + .cm-widgetBuffer + [contenteditable="false"]:empty + .cm-widgetBuffer + .cm-highlight
+    ) {
+      --canvas-lod-mark-end: 0px;
+      border-start-end-radius: 0;
+      border-end-end-radius: 0;
+    }
+    :is(
+      .cm-highlight:not(.cm-formatting-highlight-end),
+      .cm-highlight + .cm-widgetBuffer + [contenteditable="false"]:empty + .cm-widgetBuffer
+    ) + & {
+      --canvas-lod-mark-start: 0px;
+      border-start-start-radius: 0;
+      border-end-start-radius: 0;
+    }
+  }
 }
 
 .canvas-menu > :is(.canvas-lod-border-toggle, .canvas-lod-pin-toggle)[aria-pressed="true"] {
