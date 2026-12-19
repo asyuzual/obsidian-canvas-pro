@@ -5,6 +5,8 @@ name: Release
 on:
   push:
     tags: ["*.*.*"]
+  # Manual runs check the build without signing or publishing anything.
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -15,11 +17,13 @@ jobs:
   release:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
         with:
-          node-version: 20
+          persist-credentials: ${{ github.event_name == 'push' && github.ref_type == 'tag' }}
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
           cache: npm
 
       - run: npm ci
@@ -27,20 +31,32 @@ jobs:
       - run: npm test
       - run: npm run build
 
-      - name: Check tag matches manifest version
-        run: test "$(node -p "require('./manifest.json').version")" = "$GITHUB_REF_NAME"
+      - name: Verify release files
+        run: |
+          for file in main.js manifest.json styles.css; do
+            test -s "$file"
+            cmp "$file" "dist/$file"
+          done
+          sha256sum main.js manifest.json styles.css
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            test "$(node -p "require('./manifest.json').version")" = "$GITHUB_REF_NAME"
+          fi
 
-      - uses: actions/attest-build-provenance@v2
+      - name: Attest build provenance
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        uses: actions/attest@v4
         with:
+          create-storage-record: false
           subject-path: |
             main.js
             styles.css
             manifest.json
 
       - name: Publish release
+        if: github.event_name == 'push' && github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
         # checkout turns the annotated tag into a plain one; fetch it again so --notes-from-tag gets the notes.
         run: |
           git fetch --force origin "refs/tags/$GITHUB_REF_NAME:refs/tags/$GITHUB_REF_NAME"
-          gh release create "$GITHUB_REF_NAME" main.js manifest.json styles.css --title "$GITHUB_REF_NAME" --notes-from-tag
+          gh release create "$GITHUB_REF_NAME" main.js manifest.json styles.css --verify-tag --title "$GITHUB_REF_NAME" --notes-from-tag
