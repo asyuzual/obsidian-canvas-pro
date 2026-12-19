@@ -10,31 +10,27 @@ export function visibleSelection(
   scaleX: number,
   scaleY: number,
 ) {
+  const x = frame.left;
+  const y = frame.top;
+  const minX = Math.max(x, viewport.left);
+  const minY = Math.max(y, viewport.top);
+  const maxX = Math.min(frame.right, viewport.right);
+  const maxY = Math.min(frame.bottom, viewport.bottom);
+  if (maxX <= minX || maxY <= minY) return;
   const text = {
     left: Infinity,
     top: Infinity,
     right: -Infinity,
     bottom: -Infinity,
   };
-  for (let i = 0; i < rows.length; i++) {
+  for (let i = 0, n = rows.length; i < n; i++) {
     const r = rows[i];
-    const left = Math.max(
-      frame.left,
-      viewport.left,
-      frame.left + r.left * scaleX,
-    );
-    const right = Math.min(
-      frame.right,
-      viewport.right,
-      frame.left + r.right * scaleX,
-    );
-    const top = Math.max(frame.top, viewport.top, frame.top + r.top * scaleY);
-    const bottom = Math.min(
-      frame.bottom,
-      viewport.bottom,
-      frame.top + r.bottom * scaleY,
-    );
-    if (!(right > left && bottom > top)) continue;
+    const top = Math.max(minY, y + r.top * scaleY);
+    const bottom = Math.min(maxY, y + r.bottom * scaleY);
+    if (!(bottom > top)) continue;
+    const left = Math.max(minX, x + r.left * scaleX);
+    const right = Math.min(maxX, x + r.right * scaleX);
+    if (!(right > left)) continue;
     text.left = Math.min(text.left, left);
     text.right = Math.max(text.right, right);
     text.top = Math.min(text.top, top);

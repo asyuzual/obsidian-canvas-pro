@@ -372,10 +372,13 @@ const faults = fc.constantFrom(
   'loop',
   'inverted',
   'geometry',
+  'unrepresentable',
+  'nonpositive',
+  'coercion',
   'snapshot',
   'edge',
 );
-const collision = fc.constantFrom('edge', 'occupied', 'g', 'a2', '');
+const collision = fc.constantFrom('edge', 'occupied', 'g', 'a2', '', '  ');
 cardProperty(
   'rejects corrupted snapshots and clones before history, import or save',
   fc.tuple(faults, collision),
@@ -396,6 +399,10 @@ cardProperty(
       if (fault === 'missing') data.nodes.pop();
       if (fault === 'twin') first.id = second.id;
       if (fault === 'geometry') first.x = Infinity;
+      if (fault === 'unrepresentable') first.x = 2 ** 70;
+      if (fault === 'nonpositive') first.height = -first.height;
+      if (fault === 'coercion')
+        Object.assign(first, {width: String(first.width)});
       if (fault === 'lost') data.edges.length = 0;
       if (fault === 'duplicate') data.edges[1].id = edge.id;
       if (fault === 'from') edge.fromNode = 'a';
@@ -408,6 +415,38 @@ cardProperty(
     };
     assert.equal(duplicateCards(canvas), false);
     assert.deepEqual(calls, []);
+  },
+);
+
+cardProperty(
+  'stale child references and ambiguous edge IDs cannot reach the clipboard or import',
+  fc.constantFrom('stale', 'node', 'duplicate', 'empty'),
+  ({canvas, selection, group, b, edges, calls, clipboard}, fault) => {
+    selection.add(group);
+    if (fault === 'stale') canvas.getContainingNodes = () => [{...b}];
+    else {
+      const id = {node: 'a', duplicate: 'edge', empty: ' '}[fault];
+      edges.set('bad', {id, fromNode: 'a', toNode: 'b'});
+    }
+    assert.equal(copyCards(canvas), false);
+    assert.equal(duplicateCards(canvas), false);
+    assert.equal(clipboard.size, 0);
+    assert.deepEqual(calls, []);
+  },
+);
+
+cardProperty(
+  'a stale import index never selects an original card or skips the save',
+  fc.boolean(),
+  ({canvas, a, b, calls}, other) => {
+    const nodes = new Map(canvas.nodes);
+    canvas.nodes = nodes;
+    canvas.importData = () => {
+      calls.push('import');
+      nodes.set('a2', other ? b : a);
+    };
+    assert.equal(duplicateCards(canvas), 'unconfirmed');
+    assert.deepEqual(calls, saved);
   },
 );
 

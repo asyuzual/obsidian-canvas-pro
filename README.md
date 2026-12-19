@@ -11,9 +11,9 @@
 
 ![Canvas Pro — visual notes, annotations and active recall](docs/screenshots/hero.png)
 
-**Latest release · [0.1.3](https://github.com/asyuzual/obsidian-canvas-pro/releases/tag/0.1.3)**
+**Latest release · [0.1.4](https://github.com/asyuzual/obsidian-canvas-pro/releases/tag/0.1.4)**
 
-Click an underlined passage to open the new **Comments** sidebar. Highlights have rounded ends and a lemon-yellow fill on dark cards. New pen strokes stay visible across card edges.
+Edit **tables** directly in Canvas text cards. Use the first row, the first column, both, or neither as headers. This update also speeds up erasing dense ink and reviewing selected cards on large boards, and fixes cursor, comment autosave, and undo issues.
 
 ## Features
 
@@ -120,6 +120,7 @@ Focus on a card and its directly connected notes while the rest of the canvas di
 
 | Tool | What it does |
 | --- | --- |
+| **Tables** | Edit Markdown tables in place and toggle row and column headers independently. |
 | **Sticky notes** | Drag colorful notes onto the board. |
 | **Highlights & excerpts** | Highlight text or create a linked quote card. |
 | **Comments** | Click an underlined passage to read or edit its comment in a side panel. |
@@ -134,11 +135,17 @@ Focus on a card and its directly connected notes while the rest of the canvas di
 
 ![Canvas editing tools in action](docs/screenshots/canvas-tools.gif)
 
+**Tables.** In Live Preview, place the cursor in a Canvas text card and click **Insert table** on the card toolbar. New 3 × 3 tables start without header styling. Existing tables keep their current appearance.
+
+- Click a cell to toggle **Header row** and **Header column** independently on the toolbar. These settings apply to the first row and first column of that table.
+- Use inline Markdown for **bold**, *italics*, `code`, and links. Select text within one cell to toggle a highlight.
+- The table stays in Markdown. Canvas Pro saves header settings with the card. If you disable the plugin, Obsidian displays its usual header row.
+
 **Sticky notes.** Click or drag the folded-corner icon in the bottom toolbar, or run **Add sticky note**. Change paper color with the card palette. Sticky notes remain standard text cards when the plugin is disabled.
 
 **Highlights & excerpts.** Select text while editing a text card, sticky note, or Markdown file card. The highlighter toggles `==` around ordinary text and skips code. On a file card, highlighting edits the linked note. The quotation icon creates a linked snapshot.
 
-Highlights extend slightly past the first and last letters without changing line breaks. Light cards and comments keep your theme’s highlight color.
+Highlights have rounded ends and extend slightly past the first and last letters without changing line breaks. Dark cards use lemon yellow. Light cards and comments keep your theme’s highlight color.
 
 **Comments.** Your existing margin notes now appear as comments. To add one, select text while editing a card and choose **Comment**. Write Markdown in Live Preview. Changes save automatically to the canvas file, even on cards linked to Markdown files.
 
@@ -187,7 +194,7 @@ Try the [Japanese and French sample boards](docs/examples/languages/README.md) i
 
 ## Privacy & compatibility
 
-Review scheduling runs locally. Ink, comments, and nested canvas metadata are stored in local Canvas files. Excalidraw is optional. The interface supports English and Chinese.
+Review scheduling runs locally. Canvas files store ink, comments, table header settings, and nested canvas metadata. Excalidraw is optional. The interface supports English and Chinese.
 
 <details>
 <summary>Technical notes and troubleshooting</summary>
@@ -223,6 +230,7 @@ Run `npm run dev` to rebuild on save, `npm test` to run the tests, and `npm run 
 
 #### Reproduce checks
 
+- See the [code audit and benchmark results (中文)](docs/code-audit.zh-CN.md) for the workloads, assumptions and limits of the checks.
 - Run the generated tests with `FC_RUNS=5000 FC_SEED=12122026 npm test`. Replay a failing property with its reported seed and path, for example by setting `FC_SEED` and `FC_PATH` when running `node --test --test-name-pattern="…" test-dist/<file>.test.mjs` after a test build.
 - Compare two source trees with `node tools/bench.mjs ../baseline` and `node tools/legacy-bench.mjs ../baseline`. The baseline directory must contain the previous `src/`. The scripts check results before comparing timings and use simulated host objects.
 - To check the mathematical models, install `z3-solver==5.5.0.0` in a Python environment and run `python3 tools/prove.py`. The models cover specific invariants under explicit assumptions. Host behavior still requires testing in Obsidian.

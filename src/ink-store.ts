@@ -129,6 +129,9 @@ function read(record: JsonRecord) {
   const cached = validated.get(field.strokes);
   if (cached) return cached;
   const strokes = field.strokes.filter(isStroke).map(({textAnchor, ...ink}) => {
+    // The enclosing record owns the ink. An unexpected stored nodeId must
+    // never redirect a board erasure to a different card with the same id.
+    Reflect.deleteProperty(ink, 'nodeId');
     if (textAnchor === undefined) return ink;
     if (textAnchor === null || isTextAnchor(textAnchor))
       return {...ink, textAnchor};
@@ -147,20 +150,13 @@ function matchesStroke(entry: JsonRecord, stroke: InkStroke) {
     entry.width === stroke.width &&
     entry.crossing === stroke.crossing &&
     (entry.points === stroke.points || sameData(entry.points, stroke.points)) &&
-    sameData(
-      entry.textAnchor,
-      stroke.nodeId === undefined ? undefined : stroke.textAnchor,
-    )
+    sameData(entry.textAnchor, stroke.textAnchor)
   );
 }
 
 /** A deferred editor keeps only the last edit per stroke ID. Merge those
  * distinct IDs in one pass without mutating a duplicated card's ink. */
-function edit(
-  record: JsonRecord,
-  edits: readonly PeerEdit[],
-  deferred: boolean,
-) {
+function edit(record: JsonRecord, edits: readonly PeerEdit[]) {
   const field = record[FIELD];
   if (field !== undefined && !isInkField(field)) return;
   const pending = new Map(edits.map(edit => [edit.stroke.id, edit]));
@@ -175,7 +171,9 @@ function edit(
       if (change?.adding === false) {
         if (removals.has(entry.id)) return;
         removals.add(entry.id);
-        if (!deferred || matchesStroke(entry, change.stroke)) continue;
+        // A pane may already have imported a different version, even if
+        // the erase was not queued. Compare both local and mirrored edits.
+        if (matchesStroke(entry, change.stroke)) continue;
       }
       if (change) pending.delete(entry.id);
     }
@@ -488,11 +486,11 @@ export class InkStore {
     return changed;
   }
 
-  private write(id: Owner, edits: readonly PeerEdit[], deferred = false) {
+  private write(id: Owner, edits: readonly PeerEdit[]) {
     const c = this.canvas;
     const node = id === undefined ? undefined : c.nodes.get(id);
     if (id !== undefined && !writable(node)) return false;
-    const next = edit(node ? node.getData() : c.data, edits, deferred);
+    const next = edit(node ? node.getData() : c.data, edits);
     if (!next) return false;
     c.requestPushHistory.run();
     if (!c.history.data.length) c.pushHistory(c.getData());
@@ -610,7 +608,7 @@ export class InkStore {
       !deferred && this.mirrored?.data === c.data ? this.mirrored : undefined;
     // A deferred editor or a partially failed write needs a fresh baseline.
     this.mirrored = undefined;
-    if (!this.write(id, edits, deferred)) return;
+    if (!this.write(id, edits)) return;
     const snapshot = this.peerSnapshot(id, previous);
     c.data = snapshot.data;
     c.pushHistory(c.data);

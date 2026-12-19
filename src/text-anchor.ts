@@ -261,10 +261,7 @@ export class TextLookup {
   private text = '';
   private entries = new WeakMap<
     Quote,
-    {
-      key: string;
-      span?: TextSpan;
-    }
+    Omit<Quote, 'offset'> & {span?: TextSpan}
   >();
 
   locate(text: string, anchor: Quote): TextSpan | undefined {
@@ -273,11 +270,27 @@ export class TextLookup {
       this.text = text;
     }
     const {quote, prefix, suffix, guard} = anchor;
-    const key = JSON.stringify([quote, prefix, suffix, guard]);
     const previous = this.entries.get(anchor);
-    if (previous?.key === key) return previous.span;
+    // Compare immutable strings directly. Snapshot the three mutable guard
+    // thresholds so a reused anchor can still invalidate a previous match.
+    if (
+      previous &&
+      previous.quote === quote &&
+      previous.prefix === prefix &&
+      previous.suffix === suffix &&
+      previous.guard?.[0] === guard?.[0] &&
+      previous.guard?.[1] === guard?.[1] &&
+      previous.guard?.[2] === guard?.[2]
+    )
+      return previous.span;
     const span = locateTextRange(text, anchor);
-    this.entries.set(anchor, {key, span});
+    this.entries.set(anchor, {
+      quote,
+      prefix,
+      suffix,
+      guard: guard && [...guard],
+      span,
+    });
     return span;
   }
 }

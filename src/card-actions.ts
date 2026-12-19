@@ -98,7 +98,7 @@ export function canUseCards(
       if (!expandable) return false;
       if (collect) {
         for (const child of c.getContainingNodes!(item.getBBox())) {
-          if (child.isEditing) return false;
+          if (child.isEditing || c.nodes.get(child.id) !== child) return false;
           collect.add(child);
         }
       }
@@ -129,6 +129,10 @@ export function canDuplicateCards(value: unknown): value is CardCanvas {
   return supportsCardDuplicate(value) && canUseCards(value);
 }
 
+function validId(id: string) {
+  return typeof id === 'string' && id.trim().length > 0;
+}
+
 function snapshot(c: SelectableCanvas, cards: Set<Card>) {
   const data = c.getSelectionData?.(cards);
   if (
@@ -138,9 +142,13 @@ function snapshot(c: SelectableCanvas, cards: Set<Card>) {
   )
     return;
   const ids = new Set(data.nodes.map(n => n.id));
-  for (const {id} of cards) if (!ids.has(id)) return;
-  for (const edge of data.edges)
-    if (!ids.has(edge.fromNode) || !ids.has(edge.toNode)) return;
+  for (const {id} of cards) if (!validId(id) || !ids.has(id)) return;
+  const edges = new Set<string>();
+  for (const {id, fromNode, toNode} of data.edges) {
+    if (!validId(id) || ids.has(id) || edges.has(id)) return;
+    if (!ids.has(fromNode) || !ids.has(toNode)) return;
+    edges.add(id);
+  }
   return data;
 }
 
@@ -240,6 +248,12 @@ export function copyCards(c: unknown): boolean {
 function bounds(data: SelectionData) {
   const b = {minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity};
   for (const {x, y, width, height} of data.nodes) {
+    if (
+      ![x, y, width, height].every(Number.isFinite) ||
+      x + width <= x ||
+      y + height <= y
+    )
+      return;
     b.minX = Math.min(b.minX, x);
     b.minY = Math.min(b.minY, y);
     b.maxX = Math.max(b.maxX, x + width);
@@ -263,7 +277,11 @@ function placement(c: CardCanvas, box: Box) {
       minY: box.minY + y,
       maxY: box.maxY + y,
     };
-    if (!c.getIntersectingNodes(area).length) return {x, y};
+    if (
+      Object.values(area).every(Number.isFinite) &&
+      !c.getIntersectingNodes(area).length
+    )
+      return {x, y};
   }
   // A dense board may have no free adjacent spot. Find the end of this row.
   let right = box.maxX;
@@ -272,7 +290,9 @@ function placement(c: CardCanvas, box: Box) {
     if (other.maxY >= box.minY && other.minY <= box.maxY)
       right = Math.max(right, other.maxX);
   }
-  return {x: right - box.minX + 40, y: 0};
+  const x = right - box.minX + 40;
+  if (!Number.isFinite(box.maxX + x) || box.minX + x <= right) return;
+  return {x, y: 0};
 }
 
 /** Keep the expected IDs separate from the mutable object passed to Canvas.
@@ -293,7 +313,7 @@ function checkClone(
   if (!box) return;
   const used = new Set(source.edges.map(edge => edge.id));
   function reserve(id: string) {
-    if (!id || typeof id !== 'string' || used.has(id)) return false;
+    if (!validId(id) || used.has(id)) return false;
     used.add(id);
     return !c.nodes.has(id) && !c.edges?.has?.(id);
   }
@@ -346,7 +366,9 @@ export function duplicateCards(
   const box = bounds(data);
   if (!box) return false;
   // Native cloneData rewrites IDs and coordinates in place.
-  const clone = c.cloneData(structuredClone(data), placement(c, box));
+  const offset = placement(c, box);
+  if (!offset) return false;
+  const clone = c.cloneData(structuredClone(data), offset);
   const expected = checkClone(c, data, clone);
   if (!expected) return false;
 
@@ -358,6 +380,7 @@ export function duplicateCards(
   const edges = attempt('verify copies', () => {
     for (const id of expected.nodes.values()) {
       const node = c.nodes.get(id);
+      if (node && node.id !== id) throw new Error('Inconsistent card index');
       if (node) added.add(node);
     }
     return insertedEdges(c, added, expected.edges);

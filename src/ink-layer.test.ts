@@ -198,24 +198,67 @@ void test('a sparse crossing stays in front during preview and after saving', ()
   assert.equal(f.surfaces.size, 0);
 });
 
-void test('the eraser reaches front ink over a card but never hidden board ink', () => {
-  for (const count of [1, 32]) {
-    using f = fixture();
-    f.aim(f.add('card'));
-    const front = boardStroke();
-    f.layer.finish(front);
-    const hidden = Array.from({length: count}, (_, i) => ({
-      ...boardStroke(),
-      id: String(i),
-    }));
-    f.layer.show([front, ...hidden]);
-    assert.equal(f.layer.hit(0, 0), front);
-    f.layer.update(undefined, hidden);
-    assert.equal(f.layer.hit(0, 0), undefined);
-    assert.equal(f.ink('world').length, count);
-    assert.equal(f.surfaces.size, 1);
-  }
-});
+void test('the eraser reaches front ink over a card but never hidden board ink', () =>
+  check(
+    fc.property(
+      fc.integer({min: 1, max: 72}),
+      fc.integer({min: -100, max: 100}),
+      (count, x) => {
+        using f = fixture();
+        f.aim(f.add('card'));
+        const front = boardStroke();
+        f.layer.finish(front);
+        const hidden = Array.from({length: count}, (_, i) => ({
+          ...boardStroke(),
+          id: String(i),
+        }));
+        f.layer.show([front, ...hidden]);
+        assert.equal(f.layer.hit(x, 0), front);
+        f.layer.update(undefined, hidden);
+        assert.equal(f.layer.hit(x, 0), undefined);
+        assert.equal(f.ink('world').length, count);
+        assert.equal(f.surfaces.size, 1);
+      },
+    ),
+  ));
+
+void test('unrelated updates reuse contour bounds, but changed points invalidate them', () =>
+  check(
+    fc.property(
+      fc.integer({min: 32, max: 64}),
+      fc.integer({min: 12, max: 60}),
+      (count, y) => {
+        using f = fixture();
+        let reads = 0;
+        const point: Point = [0, 0];
+        Object.defineProperty(point, 1, {
+          get() {
+            reads++;
+            return 0;
+          },
+        });
+        const strokes: InkStroke[] = Array.from({length: count}, (_, i) => ({
+          id: String(i),
+          width: 2,
+          points: [point, [50, 0]],
+        }));
+        f.layer.show(strokes);
+        assert.equal(f.layer.hit(25, y), undefined);
+        reads = 0;
+        const moved: InkStroke = {
+          ...strokes[0],
+          points: [
+            [0, y],
+            [50, y],
+          ],
+        };
+        f.layer.update(undefined, [moved, ...strokes.slice(1)]);
+        assert.equal(f.layer.hit(25, y), moved);
+        assert.equal(f.layer.hit(25, y + 12), undefined);
+        assert.equal(reads, 0);
+      },
+    ),
+  ));
 
 void test('undo moves the same path back to the ordinary board layer', () => {
   using f = fixture();
@@ -232,6 +275,71 @@ void test('undo moves the same path back to the ordinary board layer', () => {
   f.layer.show([crossing]);
   assert.equal(f.ink('front')[0], path);
   assert.equal(f.layer.hit(0, 0), crossing);
+});
+
+void test('one eraser tap removes only the top stroke, but dragging and a new tap still work', () =>
+  check(
+    fc.property(
+      fc.integer({min: -199, max: 199}),
+      fc.integer({min: 2, max: 30}),
+      (jitter, distance) => {
+        using f = fixture();
+        const base = boardStroke();
+        const top: InkStroke = {
+          id: 'top',
+          points: [
+            [0, -30],
+            [0, 30],
+          ],
+          width: 2,
+          crossing: true,
+        };
+        f.layer.show([base, top]);
+        const tap = f.layer.startEraser();
+        assert.equal(tap(0, 0), top);
+        f.layer.update(undefined, [base]);
+        assert.equal(tap(jitter / 100, 0), undefined);
+        assert.equal(tap(0, 0), undefined);
+        const drag = f.layer.startEraser();
+        assert.equal(drag(0, 0), base);
+        f.layer.update(undefined, [top]);
+        assert.equal(drag(0, distance), top);
+        assert.equal(drag(0, distance), undefined);
+      },
+    ),
+  ));
+
+void test('a large crossing keeps regular paths indexed and both layers in draw order', () => {
+  using f = fixture();
+  let reads = 0;
+  const small = Array.from({length: 2000}, (_, i) => ({
+    ...boardStroke(),
+    get id() {
+      reads++;
+      return String(i);
+    },
+  }));
+  const diagonal: InkStroke = {
+    id: 'large',
+    points: [
+      [-600, -600],
+      [600, 600],
+    ],
+    width: 2,
+    crossing: true,
+  };
+  f.layer.show([diagonal, ...small]);
+  assert.equal(f.layer.hit(0, 0), diagonal);
+  reads = 0;
+  for (let i = 0; i < 100; i++)
+    assert.equal(f.layer.hit(2000 + i, 2000), undefined);
+  assert.equal(reads, 0);
+  assert.equal(f.layer.hit(510, 510), diagonal);
+  const newer = {...boardStroke(), crossing: true as const};
+  f.layer.show([diagonal, newer, ...small]);
+  assert.equal(f.layer.hit(0, 0), newer);
+  f.layer.show([newer, diagonal, ...small]);
+  assert.equal(f.layer.hit(0, 0), diagonal);
 });
 
 void test('a sweep across unmarked cards has linear owner lookups and no scale reads', () =>

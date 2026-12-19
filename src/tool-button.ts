@@ -26,17 +26,19 @@ export function toolButton(
 }
 
 export function iconButton(
-  parent: HTMLElement,
+  parent: HTMLElement | null,
   icon: string,
-  title: string,
+  title: string | undefined,
   action: () => void,
 ) {
-  const button = parent.createEl('button', {
-    cls: 'clickable-icon',
-    attr: {type: 'button', 'aria-label': title},
-  });
+  const button = parent ? parent.createEl('button') : createEl('button');
+  button.className = 'clickable-icon';
+  button.type = 'button';
   setIcon(button, icon);
-  setTooltip(button, title, {placement: 'top'});
+  if (title) {
+    button.ariaLabel = title;
+    setTooltip(button, title, {placement: 'top'});
+  }
   button.addEventListener('pointerdown', event => {
     event.preventDefault();
     event.stopPropagation();
@@ -46,4 +48,12 @@ export function iconButton(
     action();
   });
   return button;
+}
+
+// Neither toolbar should mistake the other's controls for a native menu
+// while Canvas clears the row or replaces it during a selection change.
+export function hasNativeControls(menu: HTMLElement | null) {
+  return menu?.querySelector(
+    ':scope > .clickable-icon:not(.canvas-lod-table-action, .canvas-lod-border-toggle, .canvas-lod-pin-toggle, .canvas-lod-zen-toggle)',
+  );
 }

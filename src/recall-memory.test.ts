@@ -166,6 +166,28 @@ void test('a malformed record cannot hide a prompt or poison the next review', a
   }
 });
 
+void test('a date outside the JS Date range cannot hide a prompt indefinitely', async () =>
+  check(
+    fc.asyncProperty(
+      fc.integer({min: 1, max: 1000000}),
+      fc.boolean(),
+      async (offset, rating) => {
+        const host = storage();
+        const key = recallKey('source', 'context', 'answer', 0);
+        const memory = new RecallMemory(host);
+        assert.ok(await memory.grade(key, rating));
+        const due = 8640000000000000 + offset;
+        Object.assign(host.records()[key] as object, {
+          due,
+          last_review: due - 1,
+        });
+        assert.ok(await memory.load());
+        assert.ok(memory.due(key));
+        assert.equal(memory.snapshot(key), null);
+      },
+    ),
+  ));
+
 void test('smart review reloads progress and skips a prompt graded by another instance', async () => {
   const key = recallKey('a', 'b', 'c', 0);
   const host = storage();

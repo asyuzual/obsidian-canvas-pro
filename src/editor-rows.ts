@@ -4,6 +4,14 @@ const math = '.math-block.cm-embed-block';
 const flags = 'data-cif-row';
 const depth = '--canvas-lod-parent-level';
 
+// CodeMirror may strip the row attributes on redraw and immediately measure
+// the new DOM, before MutationObserver callbacks can restore the spacing.
+const flushers = new WeakMap<HTMLElement, () => void>();
+
+export function flushEditorRows(root: HTMLElement) {
+  flushers.get(root)?.();
+}
+
 /** A row depends on its own children and on the next row. If CodeMirror
  * resets its attributes, restore just the lost marks on that single row. */
 export function watchEditorRows(
@@ -33,7 +41,7 @@ export function watchEditorRows(
     if (row.parentElement) afterMount(row.parentElement);
     sync(row);
   };
-  const observer = new win.MutationObserver(records => {
+  const reconcile = (records: MutationRecord[]) => {
     const changed = new Set<HTMLElement>();
     const queue = (row?: Element | null) => {
       if (row?.matches(rowSelector)) changed.add(row as HTMLElement);
@@ -71,7 +79,8 @@ export function watchEditorRows(
       }
     }
     for (const row of changed) if (root.contains(row)) update(row);
-  });
+  };
+  const observer = new win.MutationObserver(reconcile);
   root.querySelectorAll<HTMLElement>(rowSelector).forEach(update);
   observer.observe(root, {
     subtree: true,
@@ -79,7 +88,12 @@ export function watchEditorRows(
     attributes: true,
     attributeFilter: ['class', 'data-latex', flags, 'data-cif-highlight-next'],
   });
+  flushers.set(root, () => {
+    const records = observer.takeRecords();
+    if (records.length) reconcile(records);
+  });
   return () => {
+    flushers.delete(root);
     observer.disconnect();
     if (paint) win.cancelAnimationFrame(paint);
     pending.clear();
@@ -87,7 +101,11 @@ export function watchEditorRows(
 }
 
 function blank(el: Element) {
-  return el.firstElementChild?.matches('br:only-child');
+  // CSS :only-child ignores text nodes. A trailing BR after plain text
+  // is not a blank line and must not shrink to paragraph spacing.
+  return (
+    el.firstChild === el.lastChild && el.firstElementChild?.tagName === 'BR'
+  );
 }
 
 function continuation(el: Element | null) {

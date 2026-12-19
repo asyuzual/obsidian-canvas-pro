@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
+import fc from 'fast-check';
+import {check} from './property';
 import type {Menu} from 'obsidian';
 import {installDirectionMenus} from './direction-menu';
 import type {CanvasEdgeData, EdgeEnd, NodeSide} from 'obsidian/canvas';
@@ -26,7 +28,7 @@ function fixture(extra: Partial<CanvasEdgeData> = {}) {
     color: '5',
     extension: {custom: true},
     canvasLodToNodes: ['child', 'original'],
-    ...extra,
+    ...structuredClone(extra),
   };
   const edge = {
     id: 'link',
@@ -121,13 +123,44 @@ void test('reverse a native edge and its nested paths in one undo step', () => {
   checkIndexes();
 });
 
-void test('both nested routes stay with their own endpoints, including loops', () => {
-  const {board, edge} = fixture({toNode: 'A', canvasLodFromNodes: ['outside']});
-  assert.ok(reverseArrow(board, edge));
-  assert.equal(edge.from.side, 'top');
-  assert.deepEqual(edge.getData().canvasLodToNodes, ['outside']);
-  assert.deepEqual(edge.getData().canvasLodFromNodes, ['child', 'original']);
+const side = fc.constantFrom<NodeSide>('left', 'right', 'top', 'bottom');
+const routes = fc.record({
+  fromSide: side,
+  toSide: side,
+  toNode: fc.constantFrom('A', 'B'),
+  canvasLodFromNodes: fc.array(fc.string({minLength: 1})),
+  canvasLodToNodes: fc.array(fc.string({minLength: 1})),
+  extension: fc.jsonValue(),
 });
+
+void test('reversal preserves physical endpoints and nested paths through loops and undo', () =>
+  check(
+    fc.property(routes, data => {
+      const {board, edge, checkIndexes} = fixture(data);
+      const before = structuredClone(edge.getData());
+      const history = trackArrowHistory(board);
+      assert.ok(reverseArrow(board, edge));
+      history.remember(edge);
+      const after = edge.getData();
+      assert.deepEqual(after, {
+        ...before,
+        fromNode: before.toNode,
+        fromSide: before.toSide,
+        toNode: before.fromNode,
+        toSide: before.fromSide,
+        canvasLodFromNodes: data.canvasLodToNodes,
+        canvasLodToNodes: data.canvasLodFromNodes,
+      });
+      for (const state of [before, after]) {
+        board.applyHistory(state);
+        checkIndexes();
+      }
+      history.destroy();
+      assert.ok(reverseArrow(board, edge));
+      assert.deepEqual(edge.getData(), before);
+      checkIndexes();
+    }),
+  ));
 
 void test('an imported backwards arrow becomes a standard forward arrow', () => {
   const {board, edge} = fixture({fromEnd: 'arrow', toEnd: 'none'});
@@ -176,16 +209,25 @@ void test('reject non-directional, bidirectional, detached, stale and locked sel
   }
 });
 
-void test('an update that drops data is restored without saving', () => {
-  const {edge, board, calls, checkIndexes} = fixture();
-  const original = edge.getData();
-  const set = edge.setData.bind(edge);
-  edge.setData = d => set(d.fromNode === 'B' ? {...d, label: ''} : d);
-  assert.throws(() => reverseArrow(board, edge), /Incomplete/);
-  assert.deepEqual(edge.getData(), original);
-  assert.deepEqual(calls, ['history']);
-  checkIndexes();
-});
+void test('in-place argument corruption is detected and rolled back before saving', () =>
+  check(
+    fc.property(routes, fc.boolean(), (data, nested) => {
+      const {edge, board, calls, checkIndexes} = fixture(data);
+      const original = structuredClone(edge.getData());
+      const set = edge.setData.bind(edge);
+      edge.setData = d => {
+        if (d.fromEnd === 'none') {
+          if (nested) (d.canvasLodToNodes as string[]).push('wrong');
+          else d.label = '';
+        }
+        set(d);
+      };
+      assert.throws(() => reverseArrow(board, edge), /Incomplete/);
+      assert.deepEqual(edge.getData(), original);
+      assert.deepEqual(calls, ['history']);
+      checkIndexes();
+    }),
+  ));
 
 void test('a failed save restores both endpoints and the original data', () => {
   const {edge, board, checkIndexes} = fixture();

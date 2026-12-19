@@ -2,20 +2,32 @@
 import assert from 'node:assert/strict';
 import {Buffer} from 'node:buffer';
 import console from 'node:console';
+import {existsSync} from 'node:fs';
 import {performance} from 'node:perf_hooks';
 import process from 'node:process';
 import {resolve} from 'node:path';
+import {setImmediate} from 'node:timers/promises';
 import {buildSync} from 'esbuild';
+import {ChangeSet, Text} from '@codemirror/state';
 
 async function load(directory) {
   const bundle = buildSync({
     stdin: {
-      contents:
-        "export * from './src/ink-layer'; export * from './src/text-anchor';",
+      contents: [
+        'ink-layer',
+        'text-anchor',
+        'recall-items',
+        'nested-preview-files',
+        'table-headers',
+      ]
+        .filter(name => existsSync(resolve(directory, 'src', name + '.ts')))
+        .map(name => "export * from './src/" + name + "';")
+        .join('\n'),
       resolveDir: resolve(directory),
       loader: 'ts',
     },
     format: 'esm',
+    nodePaths: [resolve('node_modules')],
     platform: 'node',
     bundle: true,
     write: false,
@@ -82,24 +94,30 @@ function surface({InkLayer}) {
 }
 
 const results = [];
+const warmups = 6;
+const trials = 11;
 function measure(name, count, setup) {
   // Rendering and fixture allocation are outside the timer. The setup
   // function specifies whether the first query builds a fresh index.
   const fixtures = versions.map(setup);
-  assert.deepEqual(fixtures[0].run(), fixtures[1].run(), name);
+  const expected = fixtures[0].run();
+  assert.deepEqual(fixtures[1].run(), expected, name);
   const samples = [[], []];
-  for (let i = 0; i < 11; i++) {
+  for (let i = 0; i < warmups + trials; i++) {
     for (const j of [i % 2, 1 - (i % 2)]) {
       const {run, reset} = fixtures[j];
       reset?.();
       const start = performance.now();
       const output = run();
       const ms = performance.now() - start;
-      if (i >= 2) samples[j].push(ms);
+      assert.deepEqual(output, expected, name);
+      if (i >= warmups) samples[j].push(ms);
       assert.equal(output.length, count);
     }
   }
-  const [before, after] = samples.map(a => a.sort((a, b) => a - b)[4]);
+  const median = values =>
+    [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)];
+  const [before, after] = samples.map(median);
   const row = {
     name,
     count,
@@ -117,47 +135,47 @@ function measure(name, count, setup) {
   );
 }
 
-for (const [size, dense] of [
+for (const [size, dense, pointCount = 48] of [
   [16, false],
   [2500, false],
   [500, true],
+  [128, true, 2048],
 ]) {
   const strokes = Array.from({length: size}, (_, i) => ({
     id: String(i),
     width: 2,
-    points: Array.from({length: 48}, (_, j) => [
+    points: Array.from({length: pointCount}, (_, j) => [
       (dense ? 0 : (i % 50) * 180) + j * 2,
       (dense ? 0 : Math.floor(i / 50) * 100) + Math.round(8 * Math.sin(j / 5)),
     ]),
   }));
-  for (const cold of [true, false]) {
-    const queries = Array.from({length: cold ? 1 : 320}, (_, k) => {
-      const [x, y] = strokes[(k * 37 + 11) % size].points[k % 48];
+  for (const mode of ['first', 'gesture', 'gesture incl. first']) {
+    const queries = Array.from({length: mode === 'first' ? 1 : 320}, (_, k) => {
+      const [x, y] = strokes[(k * 37 + 11) % size].points[k % pointCount];
       return [x, y + (k % 2 ? 0 : 40)];
     });
     measure(
       'eraser ' +
         size +
+        ' x ' +
+        pointCount +
         (dense ? ' dense' : ' spread') +
-        (cold ? ' first' : ' gesture'),
+        ' ' +
+        mode,
       queries.length,
       api => {
-        const {layer} = surface(api);
-        const reset = () => layer.show(strokes);
+        let layer;
+        const reset = () => {
+          layer = surface(api).layer;
+          layer.show(strokes);
+        };
         reset();
         return {
-          reset: cold ? reset : undefined,
+          reset: mode === 'gesture' ? undefined : reset,
           run: () => queries.map(([x, y]) => layer.hit(x, y)?.id),
         };
       },
     );
-    if (size === 2500 && !cold)
-      measure('eraser 2500 gesture incl. first', queries.length, api => {
-        const {layer} = surface(api);
-        const reset = () => layer.show(strokes);
-        reset();
-        return {reset, run: () => queries.map(([x, y]) => layer.hit(x, y)?.id)};
-      });
   }
 }
 
@@ -170,6 +188,87 @@ for (const sweep of [true, false])
       run: () => visit.map(f => (sweep ? f() : visit[0]())),
     };
   });
+
+// Simulate undo replacing the element of one mounted card per batch.
+for (const size of [50, 5000]) {
+  if (!versions.every(api => api.reviewCards)) break;
+  for (const count of [3, null]) {
+    const scope = count ? 'scope ' + count : 'whole board';
+    measure('review remount ' + size + ' ' + scope, 64, api => {
+      const canvasEl = {};
+      const cards = Array.from({length: size}, (_, i) => ({
+        id: String(i),
+        nodeEl: {parentElement: canvasEl},
+      }));
+      const nodes = new Map(cards.map(node => [node.id, node]));
+      const selected = count
+        ? new Set(cards.slice(0, count).map(c => c.id))
+        : null;
+      const board = {nodes, canvasEl};
+      return {
+        run() {
+          const resolve = api.reviewCards(board, selected);
+          return Array.from({length: 64}, (_, i) => {
+            const id = String(i % (count ?? size));
+            const nodeEl = {parentElement: canvasEl};
+            nodes.set(id, {id, nodeEl});
+            return resolve([nodeEl]).map(node => node.id);
+          });
+        },
+      };
+    });
+  }
+}
+
+// Metadata alone cannot affect a whole-file preview.
+for (const size of [8, 250]) {
+  if (!versions.every(api => api.PreviewFiles)) break;
+  const fixtures = new Map();
+  for (const api of versions) {
+    let renders = 0;
+    const files = new api.PreviewFiles(async () => 'content');
+    for (let i = 0; i < size; i++)
+      files.watch('note.md', false, () => renders++);
+    fixtures.set(api, {files, count: () => renders});
+  }
+  await setImmediate();
+  measure('preview metadata ' + size + ' whole-file links', 500, api => {
+    const {files, count} = fixtures.get(api);
+    assert.equal(count(), size);
+    return {
+      run: () =>
+        Array.from({length: 500}, () => {
+          files.invalidate('note.md', true);
+          return count();
+        }),
+    };
+  });
+  await setImmediate();
+  for (const {count} of fixtures.values()) assert.equal(count(), size);
+}
+
+for (const size of [10, 1000, 10000]) {
+  if (!versions.every(api => api.headerHistory)) break;
+  const original = Text.of(
+    '| A |\n| --- |\n| B |\n\n'.repeat(size).split('\n'),
+  );
+  const headers = Array.from({length: size}, (_, i) => ({
+    line: 4 * i,
+    row: false,
+    column: i % 2 === 0,
+  }));
+  const remove = ChangeSet.of({from: 0, to: original.length}, original.length);
+  const empty = remove.apply(original);
+  const restore = remove.invert(original);
+  const restored = restore.apply(empty);
+  measure('undo table deletion ' + size, size, api => {
+    const history = api.headerHistory();
+    const reset = () =>
+      assert.deepEqual(history(headers, original, empty, remove, false), []);
+    reset();
+    return {reset, run: () => history([], empty, restored, restore, true)};
+  });
+}
 
 const paragraphs = Array.from(
   {length: 500},
@@ -199,5 +298,9 @@ for (const mode of ['first', 'repeat', 'edit'])
     };
   });
 console.log(
-  JSON.stringify({node: process.version, arch: process.arch, results}, null, 2),
+  JSON.stringify(
+    {node: process.version, arch: process.arch, warmups, trials, results},
+    null,
+    2,
+  ),
 );

@@ -1,7 +1,9 @@
 import {label, setReleaseLanguage} from './language';
 import {Menu, Notice, Plugin, apiVersion, getLanguage} from 'obsidian';
 import type {Command, View} from 'obsidian';
-import {cardCaret} from './card-caret';
+import {updateCardTables} from './card-tables';
+import {cardCaret, refreshOpenCardEditors} from './card-caret';
+import {flushEditorRows} from './editor-rows';
 import {codeEditor} from './code-editor';
 import {setHighlightLanguage} from './highlight';
 import {registerCardActions} from './card-menu';
@@ -130,14 +132,37 @@ export default class CanvasLodPlugin extends Plugin {
     if (language.status === 'fulfilled')
       attempt('highlight parser', () => setHighlightLanguage(language.value));
     if (view.status !== 'fulfilled') return;
-    attempt('card caret', () =>
-      this.registerEditorExtension(cardCaret(view.value)),
-    );
+    const {ViewPlugin, EditorView} = view.value;
+    if (EditorView?.updateListener?.of)
+      attempt('table changes', () =>
+        this.registerEditorExtension(
+          EditorView.updateListener.of(updateCardTables),
+        ),
+      );
+    if (ViewPlugin?.define)
+      attempt('editor spacing', () =>
+        this.registerEditorExtension(
+          ViewPlugin.define(() => ({
+            docViewUpdate(editor) {
+              flushEditorRows(editor.dom.ownerDocument.documentElement);
+            },
+          })),
+        ),
+      );
+    attempt('card caret', () => {
+      const lifetime = new AbortController();
+      this.register(() => lifetime.abort());
+      this.registerEditorExtension(cardCaret(view.value, lifetime.signal));
+    });
     if (state.status === 'fulfilled' && language.status === 'fulfilled')
       attempt('code block editor', () =>
         this.registerEditorExtension(
           codeEditor(view.value, state.value, language.value),
         ),
+      );
+    for (const open of this.sessions.keys())
+      attempt('active card editor', () =>
+        refreshOpenCardEditors(canvasOf(open)),
       );
   }
 

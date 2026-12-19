@@ -95,6 +95,7 @@ export function drawingTarget(
   lookup: (path: string) => unknown,
 ) {
   const path = source.path;
+  const id = node?.id;
   const note = node?.file;
   const notePath = note?.path;
   const modified = note?.stat.mtime;
@@ -107,7 +108,10 @@ export function drawingTarget(
       current !== source ||
       source.path !== path ||
       lookup(path) !== source ||
-      (node && (canvas.nodes.get(node.id) !== node || node.isEditing)) ||
+      (node &&
+        (node.id !== id ||
+          canvas.nodes.get(node.id) !== node ||
+          node.isEditing)) ||
       node?.file !== note ||
       data?.type !== type ||
       data?.text !== text ||

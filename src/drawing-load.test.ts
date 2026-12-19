@@ -3,6 +3,8 @@ import {test} from 'node:test';
 import type {TFile} from 'obsidian';
 import {checkDrawingAPI, DrawingLoad, drawingTarget} from './drawing-load';
 import {Cleanup} from './lifecycle';
+import fc from 'fast-check';
+import {check} from './property';
 
 void test('a stalled host gets only the time remaining after creation', async t => {
   t.mock.timers.enable({apis: ['Date', 'setTimeout']});
@@ -50,6 +52,18 @@ function target(markdown = false) {
   check(source);
   return {source, note, files, data, node, canvas, check};
 }
+
+void test('changing the source ID during drawing setup invalidates even a reused card object', () =>
+  check(
+    fc.property(fc.boolean(), fc.string(), (markdown, suffix) => {
+      const original = target(markdown);
+      const {canvas, node, source} = original;
+      canvas.nodes.delete(node.id);
+      node.id += ':' + suffix;
+      canvas.nodes.set(node.id, node);
+      assert.throws(() => original.check(source));
+    }),
+  ));
 
 void test('a text card must still match the original after the editor loads', () => {
   const {check, source, data, node, canvas, files} = target();

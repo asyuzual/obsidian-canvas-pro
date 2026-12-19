@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {setImmediate as next} from 'node:timers/promises';
+import fc from 'fast-check';
+import {check} from './property';
 import {PreviewFiles} from './nested-preview-files';
 
 void test('20 entrances share 100 reads and only the 20 matching pins update', async () => {
@@ -67,3 +69,34 @@ void test('a late read cannot overwrite a newer change or a detached pin', async
   assert.equal(reads.length, 4);
   assert.equal(paints.length, 3);
 });
+
+void test('only the latest file revision reaches remaining pins after a render invalidates the file', () =>
+  check(
+    fc.asyncProperty(
+      fc.array(fc.boolean(), {minLength: 1}),
+      fc.array(fc.boolean(), {minLength: 1}),
+      async (sections, updates) => {
+        let revision = 0;
+        const files = new PreviewFiles(() => Promise.resolve(++revision));
+        files.watch('a', true, value => {
+          if (value !== 1) return;
+          files.invalidate('a');
+          for (const metadata of updates) files.invalidate('a', metadata);
+        });
+        const paints = sections.map(indexed => {
+          const values: number[] = [];
+          files.watch('a', indexed, value => values.push(value!));
+          return values;
+        });
+        await next();
+        assert.equal(revision, 2);
+        for (const values of paints) assert.deepEqual(values, [2]);
+
+        for (const metadata of updates) files.invalidate('a', metadata);
+        await next();
+        const content = updates.includes(false);
+        for (const [i, values] of paints.entries())
+          assert.deepEqual(values, content || sections[i] ? [2, 3] : [2]);
+      },
+    ),
+  ));

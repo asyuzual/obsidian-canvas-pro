@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import fc from 'fast-check';
-import {getMarginNotes, marginWriter, saveMarginNote} from './margin-notes';
+import {
+  getMarginNotes,
+  marginWriter,
+  saveMarginNote,
+  watchMarginPane,
+} from './margin-notes';
 import {check} from './property';
 
 function fixture(initial: Record<string, unknown>) {
@@ -45,6 +50,9 @@ void test('successive autosaves update one marked passage and skip unchanged dra
     assert.deepEqual(calls.splice(0), ['flush', 'set', 'save', 'flush']);
   }
   assert.ok(writer.remove());
+  assert.equal(writer.exists, false);
+  assert.equal(writer.latest, undefined);
+  assert.ok(writer.remove());
   assert.deepEqual(node.getData(), {type: 'text', text: '原文'});
 });
 
@@ -66,6 +74,45 @@ void test('failed autosaves can retry but cannot overwrite another pane or anoth
   assert.ok(!writer.remove());
   assert.deepEqual(getMarginNotes(node), [other]);
 });
+
+void test('only successful comments advance the autosave baseline, including retries and deletes', () =>
+  check(
+    fc.property(
+      fc.array(
+        fc.record({
+          value: fc.string(),
+          locked: fc.boolean(),
+          remove: fc.boolean(),
+        }),
+        {minLength: 1, maxLength: 24},
+      ),
+      steps => {
+        const {board, node, calls} = fixture({type: 'text'});
+        const writer = marginWriter(board, 'a', sample, true, () => true);
+        let saved: string | undefined;
+        let writes = 0;
+        for (const {value, locked, remove} of steps) {
+          board.readonly = locked;
+          const next = remove ? undefined : value;
+          const writesData =
+            next !== saved && (saved !== undefined || !!next?.trim());
+          const result = remove ? writer.remove() : writer.save(value);
+          assert.equal(result, !locked || !writesData);
+          if (writesData && !locked) {
+            saved = next;
+            writes++;
+          }
+          assert.equal(writer.latest?.text, saved);
+          assert.equal(writer.exists, saved !== undefined);
+          assert.deepEqual(
+            getMarginNotes(node),
+            saved === undefined ? [] : [{...sample, text: saved}],
+          );
+        }
+        assert.equal(calls.filter(c => c === 'save').length, writes);
+      },
+    ),
+  ));
 
 void test('adding, editing and deleting a margin note preserves all other card data', () =>
   check(
@@ -115,6 +162,7 @@ void test('stale edits and deletes cannot replace or recreate a changed note', (
         [],
         [{...sample, text: sample.text + '!' + external}],
         [{...sample, quote: sample.quote + '!' + external}],
+        [{...sample, marginAnchor: {prefix: external, suffix: '尾'}}],
       ]) {
         const data = {type: 'text', canvasLodMarginNotes: notes};
         const {board, node, calls} = fixture(data);
@@ -168,4 +216,182 @@ void test('a failed host write restores the original card without saving', t => 
   assert.ok(!saveMarginNote(board, 'a', sample));
   assert.equal(node.getData(), before);
   assert.ok(!calls.includes('save'));
+});
+
+void test('a failed save request can be retried and a rejected card write never advances the draft', t => {
+  t.mock.method(console, 'warn', () => {});
+  const {board, node, calls} = fixture({
+    type: 'text',
+    canvasLodMarginNotes: [sample],
+  });
+  const writer = marginWriter(board, 'a', sample, false, () => true);
+  const set = node.setData;
+  node.setData = () => {};
+  assert.ok(!writer.save('ignored'));
+  assert.equal(writer.latest, sample);
+  assert.ok(!calls.includes('save'));
+  node.setData = set;
+  const save = board.requestSave;
+  board.requestSave = () => {
+    save();
+    board.requestSave = save;
+    throw Error('host unavailable');
+  };
+  assert.ok(!writer.save('retry me'));
+  assert.equal(writer.latest, sample);
+  assert.deepEqual(getMarginNotes(node), [sample]);
+  assert.ok(writer.save('retry me'));
+  assert.equal(calls.filter(c => c === 'save').length, 2);
+  assert.ok(writer.save('next'));
+  assert.deepEqual(getMarginNotes(node), [{...sample, text: 'next'}]);
+});
+
+void test('history failure after a successful request does not turn the next save into a conflict', t => {
+  t.mock.method(console, 'warn', () => {});
+  const {board, node} = fixture({type: 'text'});
+  let count = 0;
+  board.requestPushHistory.run = () => {
+    if (++count === 2) throw Error('history failed');
+    return count;
+  };
+  const writer = marginWriter(board, 'a', sample, true, () => true);
+  assert.ok(writer.save('first'));
+  assert.ok(writer.save('second'));
+  assert.deepEqual(getMarginNotes(node), [{...sample, text: 'second'}]);
+});
+
+const other = {...sample, id: 'x2', text: 'other'};
+
+function pane(file: object, content: string) {
+  const initial = {
+    id: 'a',
+    type: 'text',
+    text: content,
+    canvasLodMarginNotes: [sample, other],
+  };
+  const f = fixture(initial);
+  const board = {
+    ...f.board,
+    view: {file},
+    data: {nodes: [initial], edges: [{id: 'unrelated'}]},
+  };
+  const refresh: string[] = [];
+  const stop = watchMarginPane(board, id => refresh.push(id));
+  return {...f, board, refresh, stop};
+}
+
+void test('sibling panes merge different comments and protect stale drafts, deletes and undo snapshots', t => {
+  const file = {};
+  const a = pane(file, 'A');
+  const b = pane(file, 'B');
+  const c = pane({}, 'C');
+  for (const p of [a, b, c]) t.after(p.stop);
+  const prior = b.board.data;
+  const first = marginWriter(a.board, 'a', sample, false, () => true);
+  const stale = marginWriter(b.board, 'a', sample, false, () => true);
+  const second = marginWriter(b.board, 'a', other, false, () => true);
+  assert.ok(first.save('alpha'));
+  assert.ok(!stale.save('conflicting'));
+  assert.ok(!stale.remove());
+  assert.deepEqual(b.refresh, ['a']);
+  assert.deepEqual(c.refresh, []);
+  assert.equal(b.calls.includes('save'), false);
+  assert.equal(b.board.data.nodes[0].text, 'B');
+  assert.equal(b.board.data.nodes[0].canvasLodMarginNotes[0].text, 'alpha');
+  assert.equal(b.board.data.edges, prior.edges);
+  assert.equal(prior.nodes[0].canvasLodMarginNotes[0].text, sample.text);
+  assert.ok(second.save('bravo'));
+  for (const p of [a, b])
+    assert.deepEqual(
+      getMarginNotes(p.node).map(n => n.text),
+      ['alpha', 'bravo'],
+    );
+  assert.ok(first.remove());
+  assert.deepEqual(
+    getMarginNotes(b.node).map(n => n.text),
+    ['bravo'],
+  );
+  assert.deepEqual(getMarginNotes(c.node), [sample, other]);
+  b.stop();
+  assert.ok(!stale.save('deleted'));
+  assert.ok(saveMarginNote(a.board, 'a', sample));
+  assert.deepEqual(
+    getMarginNotes(b.node).map(n => n.text),
+    ['bravo'],
+  );
+});
+
+void test('an editing or diverged peer cannot be overwritten and a failed batch can retry', t => {
+  t.mock.method(console, 'warn', () => {});
+  const file = {};
+  const a = pane(file, 'A');
+  const b = pane(file, 'B');
+  for (const p of [a, b]) t.after(p.stop);
+  const writer = marginWriter(a.board, 'a', sample, false, () => true);
+  b.node.isEditing = true;
+  assert.ok(!writer.save('draft'));
+  assert.equal(a.calls.length, 0);
+  b.node.isEditing = false;
+  const before = b.node.getData();
+  b.node.setData({...before, canvasLodMarginNotes: [other]});
+  assert.ok(!writer.save('draft'));
+  b.node.setData(before);
+  const set = b.node.setData;
+  b.node.setData = () => {};
+  assert.ok(!writer.save('draft'));
+  assert.deepEqual(getMarginNotes(a.node), [sample, other]);
+  assert.ok(!a.calls.includes('save'));
+  b.node.setData = set;
+  assert.ok(writer.save('draft'));
+  assert.deepEqual(getMarginNotes(a.node), getMarginNotes(b.node));
+});
+
+void test('a missing sibling card blocks stale writes; history flush preserves new metadata', t => {
+  const file = {};
+  const a = pane(file, 'A');
+  const b = pane(file, 'B');
+  for (const p of [a, b]) t.after(p.stop);
+  const writer = marginWriter(a.board, 'a', sample, false, () => true);
+  b.board.nodes.delete('a');
+  assert.ok(!writer.save('draft'));
+  assert.equal(a.calls.length, 0);
+  b.board.nodes.set('a', b.node);
+  const action = b.board.requestPushHistory.run;
+  b.board.requestPushHistory.run = () => {
+    b.node.setData({...b.node.getData(), color: '2'});
+    return action();
+  };
+  assert.ok(writer.save('draft'));
+  assert.equal(b.node.getData().color, '2');
+  b.board.data.nodes.unshift({...b.board.data.nodes[0], id: 'other'});
+  assert.ok(writer.save('second'));
+  assert.equal(b.board.data.nodes[0].canvasLodMarginNotes[0].text, 'draft');
+  assert.equal(b.board.data.nodes[1].canvasLodMarginNotes[0].text, 'second');
+});
+
+void test('a host exception after replacing its snapshot rolls back only this write', t => {
+  t.mock.method(console, 'warn', () => {});
+  const a = pane({}, 'A');
+  t.after(a.stop);
+  const save = a.board.requestSave;
+  a.board.requestSave = () => {
+    a.board.data = {
+      ...a.board.data,
+      nodes: [
+        {
+          ...a.board.data.nodes[0],
+          canvasLodMarginNotes: getMarginNotes(a.node),
+        },
+      ],
+    };
+    a.node.setData({...a.node.getData(), color: '4'});
+    a.board.requestSave = save;
+    throw Error('save rejected');
+  };
+  const writer = marginWriter(a.board, 'a', sample, false, () => true);
+  assert.ok(!writer.save('draft'));
+  assert.equal(a.node.getData().color, '4');
+  assert.deepEqual(getMarginNotes(a.node), [sample, other]);
+  assert.deepEqual(a.board.data.nodes[0].canvasLodMarginNotes, [sample, other]);
+  assert.ok(writer.save('draft'));
 });

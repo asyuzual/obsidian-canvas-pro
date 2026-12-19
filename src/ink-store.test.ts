@@ -261,32 +261,81 @@ void test('card round trips preserve text, anchors, custom fields, duplicates an
     ),
   ));
 
-void test('board and card crossings round trip without rewriting older strokes', () => {
-  const old: InkStroke = {id: 'old', width: 2, points: [[1, 2]]};
-  const crossing: InkStroke = {...old, id: 'new', crossing: true};
-  const original = ink(old);
-  using p = pane({}, original);
-  const card = p.card('card', original);
-  assert.ok(p.store.add(crossing));
-  assert.ok(p.store.add({...crossing, nodeId: 'card', textAnchor: quote}));
-  const saved = structuredClone(p.canvas.data);
-  const savedCard = structuredClone(card.getData());
-  assert.deepEqual(saved, ink(old, crossing));
-  assert.deepEqual(savedCard, {
-    id: 'card',
-    ...ink(old, {...crossing, textAnchor: quote}),
-  });
-  using reopened = pane({}, saved);
-  reopened.card('card', savedCard);
-  assert.deepEqual(reopened.store.strokes(), [
-    old,
-    crossing,
-    {...old, nodeId: 'card'},
-    {...crossing, nodeId: 'card', textAnchor: quote},
-  ]);
-  assert.deepEqual(original, ink(old));
-  assert.ok(!('crossing' in old));
-});
+void test('board and card crossings round trip without rewriting older strokes', () =>
+  check(
+    fc.property(mark, old => {
+      const crossing: InkStroke = {...old, id: '+' + old.id, crossing: true};
+      const original = ink(old);
+      using p = pane({}, original);
+      const card = p.card('card', original);
+      assert.ok(p.store.add(crossing));
+      assert.ok(p.store.add({...crossing, nodeId: 'card', textAnchor: quote}));
+      const saved = structuredClone(p.canvas.data);
+      const savedCard = structuredClone(card.getData());
+      assert.deepEqual(saved, ink(old, crossing));
+      assert.deepEqual(savedCard, {
+        id: 'card',
+        ...ink(old, {...crossing, textAnchor: quote}),
+      });
+      using reopened = pane({}, saved);
+      reopened.card('card', savedCard);
+      assert.deepEqual(reopened.store.strokes(), [
+        old,
+        crossing,
+        {...old, nodeId: 'card'},
+        {...crossing, nodeId: 'card', textAnchor: quote},
+      ]);
+      assert.deepEqual(original, ink(old));
+      assert.ok(!('crossing' in old));
+    }),
+  ));
+
+void test('erasing board ink uses its container, even if its stored nodeId points to an identical card stroke', () =>
+  check(
+    fc.property(
+      mark,
+      id,
+      fc.constantFrom(undefined, null, quote),
+      (mark, nodeId, anchor) => {
+        const stroke =
+          anchor === undefined ? mark : {...mark, textAnchor: anchor};
+        const stored = {...stroke, nodeId};
+        const raw = ink(stored);
+        using p = pane({}, raw);
+        p.card(nodeId, ink(stroke));
+        const board = p.store.strokesFor(undefined);
+        assert.deepEqual(board, [stroke]);
+        assert.ok(p.store.remove(board[0]));
+        assert.deepEqual(p.store.strokes(), [stored]);
+        assert.deepEqual(raw, ink({...stroke, nodeId}));
+      },
+    ),
+  ));
+
+void test('neither local nor mirrored erasures can remove a different version sharing the same ID', () =>
+  check(
+    fc.property(mark, id, (stroke, nodeId) => {
+      for (const changed of [
+        {...stroke, width: stroke.width + 1},
+        {...stroke, points: [...stroke.points, [0, 1]]},
+        {...stroke, crossing: true},
+        {...stroke, textAnchor: quote},
+      ]) {
+        const file = {};
+        using origin = pane(file);
+        using peer = pane(file);
+        origin.card(nodeId, ink(stroke));
+        const node = peer.card(nodeId, ink(changed));
+        const old = {...stroke, nodeId};
+        assert.ok(!peer.store.remove(old));
+        assert.ok(origin.store.remove(old));
+        assert.deepEqual(node.getData(), {id: nodeId, ...ink(changed)});
+        assert.equal(peer.counts().writes, 0);
+        assert.equal(peer.counts().saves, 0);
+        assert.deepEqual(peer.canvas.history.data, []);
+      }
+    }),
+  ));
 
 void test('one migration upgrades only surviving legacy strokes on both sides of the undo cursor', () =>
   check(
@@ -403,7 +452,8 @@ void test('only matching panes see ink, preserving unrelated edits even across a
           throw Error('detached');
         },
       });
-      assert.ok(origin.store.remove(card));
+      assert.ok(!origin.store.remove(card)); // Predates the text binding.
+      assert.ok(origin.store.remove({...card, textAnchor: quote}));
       await Promise.resolve();
       assert.deepEqual(peer.store.strokes(), []);
       assert.equal(warn.mock.callCount() - start, 3);
@@ -587,149 +637,162 @@ void test('deferred ink survives source close or reload but respects undo, targe
     ),
   ));
 
-void test('a locked pane retains saved deltas after source teardown, including board ink', () => {
-  for (const nodeId of [undefined, 'card']) {
-    const file = {};
-    const mark: InkStroke = {
-      id: 'a',
-      width: 1,
-      points: [[1, 2]],
-      ...(nodeId ? {nodeId} : {}),
-    };
-    using source = pane(file);
-    using peer = pane(file);
-    source.card('card');
-    const node = peer.card('card');
-    peer.canvas.readonly = true;
-    assert.ok(source.store.add(mark));
-    source.canvas.clear();
-    source.store.destroy();
-    peer.canvas.readonly = false;
-    peer.resume();
-    node.setData({...node.getData(), text: 'newest'});
-    const saved = peer.canvas.getData();
-    assert.equal(node.getData().text, 'newest');
-    assert.deepEqual(peer.store.strokesFor(nodeId), [mark]);
-    assert.deepEqual(
-      (nodeId ? node.getData() : saved).canvasLodInk,
-      ink({id: 'a', width: 1, points: [[1, 2]]}).canvasLodInk,
-    );
-    assert.equal(peer.counts().saves, 0);
-  }
-});
+void test('a locked pane retains saved deltas after source teardown, including board ink', () =>
+  check(
+    fc.property(mark, id, (stroke, cardId) => {
+      for (const nodeId of [undefined, cardId]) {
+        const file = {};
+        const added = nodeId ? {...stroke, nodeId} : stroke;
+        using source = pane(file);
+        using peer = pane(file);
+        source.card(cardId);
+        const node = peer.card(cardId);
+        peer.canvas.readonly = true;
+        assert.ok(source.store.add(added));
+        source.canvas.clear();
+        source.store.destroy();
+        peer.canvas.readonly = false;
+        peer.resume();
+        node.setData({...node.getData(), text: 'newest'});
+        const saved = peer.canvas.getData();
+        assert.equal(node.getData().text, 'newest');
+        assert.deepEqual(peer.store.strokesFor(nodeId), [added]);
+        assert.deepEqual(
+          (nodeId ? node.getData() : saved).canvasLodInk,
+          ink(stroke).canvasLodInk,
+        );
+        assert.equal(peer.counts().saves, 0);
+      }
+    }),
+  ));
 
-void test('a source reload rechecks just the waiting strokes, including partial undo and redo', () => {
-  for (const action of [
-    'undo',
-    'redo',
-    'changed',
-    'missing',
-    'duplicate',
-    'unrelated',
-  ]) {
-    const file = {};
-    using source = pane(file);
-    using peer = pane(file);
-    const nodeId = 'target';
-    source.card(nodeId);
-    const target = peer.card(nodeId);
-    target.isEditing = true;
-    const first: InkStroke = {id: 'one', width: 2, points: [[1, 2]]};
-    const second: InkStroke = {...first, id: 'two', textAnchor: quote};
-    assert.ok(source.store.add({...first, nodeId}));
-    assert.ok(source.store.add({...second, nodeId}));
-    const snapshot = (...marks: InkStroke[]) =>
-      structuredClone({nodes: [{id: nodeId, ...ink(...marks)}]});
-    const reads = source.counts().reads;
-    if (action === 'undo' || action === 'redo')
-      source.canvas.importData(snapshot(first), true);
-    if (action === 'redo')
-      source.canvas.importData(snapshot(first, second), true);
-    if (action === 'missing') source.canvas.importData({nodes: []}, true);
-    if (action === 'changed')
-      source.canvas.importData(
-        snapshot(first, {...second, points: [[1, 3]]}),
-        false,
-      );
-    if (action === 'duplicate')
-      source.canvas.importData(snapshot(first, second, second), true);
-    if (action === 'unrelated')
-      source.canvas.importData({nodes: [{id: 'elsewhere'}]}, false);
-    assert.equal(source.counts().reads, reads);
-    source.store.destroy();
-    target.setData({id: nodeId, text: 'latest', custom: true});
-    target.isEditing = false;
-    peer.resume();
-    const expected =
-      action === 'missing'
-        ? []
-        : action === 'redo' || action === 'unrelated'
-          ? [first, second]
-          : [first];
-    assert.deepEqual(
-      peer.store.strokesFor(nodeId),
-      expected.map(s => ({...s, nodeId})),
-    );
-    assert.equal(target.getData().text, 'latest');
-    assert.equal(target.getData().custom, true);
-  }
-});
+void test('a source reload rechecks just the waiting strokes, including partial undo and redo', () =>
+  check(
+    fc.property(
+      mark,
+      id,
+      fc.constantFrom(
+        'undo',
+        'redo',
+        'changed',
+        'missing',
+        'duplicate',
+        'unrelated',
+      ),
+      (first, nodeId, action) => {
+        const file = {};
+        using source = pane(file);
+        using peer = pane(file);
+        source.card(nodeId);
+        const target = peer.card(nodeId);
+        target.isEditing = true;
+        const second: InkStroke = {
+          ...first,
+          id: '+' + first.id,
+          textAnchor: quote,
+        };
+        assert.ok(source.store.add({...first, nodeId}));
+        assert.ok(source.store.add({...second, nodeId}));
+        const snapshot = (...marks: InkStroke[]) =>
+          structuredClone({nodes: [{id: nodeId, ...ink(...marks)}]});
+        const reads = source.counts().reads;
+        if (action === 'undo' || action === 'redo')
+          source.canvas.importData(snapshot(first), true);
+        if (action === 'redo')
+          source.canvas.importData(snapshot(first, second), true);
+        if (action === 'missing') source.canvas.importData({nodes: []}, true);
+        if (action === 'changed')
+          source.canvas.importData(
+            snapshot(first, {...second, points: [...first.points, [1, 3]]}),
+            false,
+          );
+        if (action === 'duplicate')
+          source.canvas.importData(snapshot(first, second, second), true);
+        if (action === 'unrelated')
+          source.canvas.importData({nodes: [{id: '-' + nodeId}]}, false);
+        assert.equal(source.counts().reads, reads);
+        source.store.destroy();
+        target.setData({id: nodeId, text: 'latest', custom: true});
+        target.isEditing = false;
+        peer.resume();
+        const expected =
+          action === 'missing'
+            ? []
+            : action === 'redo' || action === 'unrelated'
+              ? [first, second]
+              : [first];
+        assert.deepEqual(
+          peer.store.strokesFor(nodeId),
+          expected.map(s => ({...s, nodeId})),
+        );
+        assert.equal(target.getData().text, 'latest');
+        assert.equal(target.getData().custom, true);
+      },
+    ),
+  ));
 
-void test('undoing an erasure restores the earlier addition still queued in a locked pane', () => {
-  for (const redo of [false, true]) {
-    const file = {};
-    using source = pane(file);
-    using peer = pane(file);
-    peer.canvas.readonly = true;
-    const mark: InkStroke = {id: 'drawn', width: 2, points: [[1, 3]]};
-    assert.ok(source.store.add(mark));
-    assert.ok(source.store.remove(mark));
-    source.canvas.importData({...ink(mark), nodes: []}, true);
-    if (redo) source.canvas.importData({nodes: []}, true);
-    source.store.destroy();
-    peer.canvas.readonly = false;
-    peer.resume();
-    assert.deepEqual(peer.store.strokesFor(undefined), redo ? [] : [mark]);
-  }
-});
+void test('undoing an erasure restores the earlier addition still queued in a locked pane', () =>
+  check(
+    fc.property(mark, fc.boolean(), (stroke, redo) => {
+      const file = {};
+      using source = pane(file);
+      using peer = pane(file);
+      peer.canvas.readonly = true;
+      assert.ok(source.store.add(stroke));
+      assert.ok(source.store.remove(stroke));
+      source.canvas.importData({...ink(stroke), nodes: []}, true);
+      if (redo) source.canvas.importData({nodes: []}, true);
+      source.store.destroy();
+      peer.canvas.readonly = false;
+      peer.resume();
+      assert.deepEqual(peer.store.strokesFor(undefined), redo ? [] : [stroke]);
+    }),
+  ));
 
-void test('queued erasing cannot delete another stroke with the same ID or redo a reverted erasure', () => {
-  for (const change of [
-    'source undo',
-    'target updated',
-    'target crossing',
-    'source reload',
-  ]) {
-    const file = {};
-    using source = pane(file);
-    using peer = pane(file);
-    const nodeId = 'card';
-    const stroke: InkStroke = {id: 'a', width: 1, points: [[0, 0]]};
-    const updated: InkStroke =
-      change === 'target crossing'
-        ? {...stroke, crossing: true}
-        : {...stroke, width: 2};
-    source.card(nodeId, ink(stroke));
-    const target = peer.card(nodeId, ink(stroke));
-    target.isEditing = true;
-    assert.ok(source.store.remove({...stroke, nodeId}));
-    if (change === 'source undo')
-      source.canvas.importData({nodes: [{id: nodeId, ...ink(stroke)}]}, true);
-    if (change === 'source reload')
-      source.canvas.importData({nodes: [{id: nodeId}]}, true);
-    if (change === 'target updated' || change === 'target crossing')
-      target.setData({id: nodeId, text: 'new', ...ink(updated)});
-    source.store.destroy();
-    target.isEditing = false;
-    peer.resume();
-    assert.deepEqual(
-      peer.store.strokesFor(nodeId),
-      change === 'source reload'
-        ? []
-        : [{...(change === 'source undo' ? stroke : updated), nodeId}],
-    );
-  }
-});
+void test('queued erasing cannot delete another stroke with the same ID or redo a reverted erasure', () =>
+  check(
+    fc.property(
+      mark,
+      id,
+      fc.constantFrom(
+        'source undo',
+        'target updated',
+        'target crossing',
+        'source reload',
+      ),
+      (stroke, nodeId, change) => {
+        const file = {};
+        using source = pane(file);
+        using peer = pane(file);
+        const updated: InkStroke =
+          change === 'target crossing'
+            ? {...stroke, crossing: true}
+            : {...stroke, width: stroke.width + 1};
+        source.card(nodeId, ink(stroke));
+        const target = peer.card(nodeId, ink(stroke));
+        target.isEditing = true;
+        assert.ok(source.store.remove({...stroke, nodeId}));
+        if (change === 'source undo')
+          source.canvas.importData(
+            {nodes: [{id: nodeId, ...ink(stroke)}]},
+            true,
+          );
+        if (change === 'source reload')
+          source.canvas.importData({nodes: [{id: nodeId}]}, true);
+        if (change === 'target updated' || change === 'target crossing')
+          target.setData({id: nodeId, text: 'new', ...ink(updated)});
+        source.store.destroy();
+        target.isEditing = false;
+        peer.resume();
+        assert.deepEqual(
+          peer.store.strokesFor(nodeId),
+          change === 'source reload'
+            ? []
+            : [{...(change === 'source undo' ? stroke : updated), nodeId}],
+        );
+      },
+    ),
+  ));
 
 void test('mandatory hooks roll back, optional hooks can be absent, unload preserves newer or inherited methods', () =>
   check(

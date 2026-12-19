@@ -148,6 +148,52 @@ void test('a delayed review follows remounted IDs without expanding its original
   assert.deepEqual(cards(changed), []);
 });
 
+void test('reused elements and remounted cards match a fresh review of the captured IDs', () =>
+  check(
+    fc.property(
+      fc.array(fc.boolean(), {minLength: 2, maxLength: 30}),
+      fc.boolean(),
+      (flags, all) => {
+        const layer = {};
+        const rows = flags.map((_, i) => card(String(i)));
+        const elements = rows.map(node =>
+          Object.assign(node.nodeEl, {parentElement: layer}),
+        );
+        const nodes = new Map(rows.map(node => [node.id, node]));
+        const board = {nodes, canvasEl: layer} as unknown as RecallBoard;
+        const ids = all
+          ? null
+          : new Set(rows.filter((_, i) => flags[i]).map(n => n.id));
+        const resolve = reviewCards(board, ids);
+        const expected = () => rows.filter(node => !ids || ids.has(node.id));
+        assert.deepEqual(resolve(elements), expected());
+        // The same DOM objects now belong to different cards after an undo.
+        rows.forEach((row, i) => {
+          row.nodeEl = elements[(i + 1) % rows.length];
+        });
+        assert.deepEqual(resolve(rows.map(n => n.nodeEl)), expected());
+        nodes.delete(rows[0].id);
+        assert.deepEqual(
+          resolve(rows.map(n => n.nodeEl)),
+          expected().filter(n => n !== rows[0]),
+        );
+      },
+    ),
+  ));
+
+void test('a selection never enumerates the whole board, including after undo', () => {
+  const layer = {};
+  const node = card('selected');
+  const nodes = new Map([[node.id, node]]);
+  nodes.values = () => assert.fail('unexpected full-board scan');
+  const board = {nodes, canvasEl: layer} as unknown as RecallBoard;
+  const resolve = reviewCards(board, new Set([node.id]));
+  assert.deepEqual(resolve([node.nodeEl]), []);
+  Object.assign(node.nodeEl, {parentElement: layer});
+  assert.deepEqual(resolve([node.nodeEl]), [node]);
+  assert.deepEqual(resolve(), [node]);
+});
+
 void test('review keys belong to this canvas and leave editing and shortcuts alone', () => {
   const body = {closest: () => null};
   const mark = {closest: () => null};

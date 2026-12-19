@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
+import fc from 'fast-check';
 import {crossesCard} from './ink-boundary';
+import {check} from './property';
 import type {Point} from './text-anchor';
 
 const card = {getBBox: () => ({minX: 10, maxX: 20, minY: 10, maxY: 20})};
@@ -53,4 +55,75 @@ void test('groups do not hide a crossing of an actual card', () => {
   ];
   assert.ok(!crossesCard(path, 2, () => [group]));
   assert.ok(crossesCard(path, 2, () => [group, card]));
+});
+
+void test('a segment between adjacent blocks retains the full stroke radius', () =>
+  check(
+    fc.property(
+      fc.integer({min: 1, max: 8}),
+      fc.integer({min: 1, max: 20}),
+      (blocks, radius) => {
+        const y = 10 - radius;
+        const path = Array.from({length: blocks * 32}, (): Point => [-20, y]);
+        path.push([50, y]);
+        assert.ok(hits(radius * 2, ...path));
+        assert.ok(!hits(radius * 2 - 1, ...path));
+      },
+    ),
+  ));
+
+void test('padded segment clipping agrees with a separating-axis oracle in either direction', () => {
+  const coordinate = fc.integer({min: -120, max: 120});
+  return check(
+    fc.property(
+      fc.array(fc.tuple(coordinate, coordinate), {
+        minLength: 1,
+        maxLength: 120,
+      }),
+      fc.integer({min: 1, max: 40}),
+      (points, width) => {
+        // A segment and a square can only be separated on X, on Y, or
+        // normal to the segment. Test projections without dividing by length.
+        const half = 5 + width / 2;
+        const expected = points.some(([x, y], i) => {
+          const [a, b] = points[Math.max(0, i - 1)];
+          const dx = x - a;
+          const dy = y - b;
+          return (
+            Math.min(x, a) <= 15 + half &&
+            Math.max(x, a) >= 15 - half &&
+            Math.min(y, b) <= 15 + half &&
+            Math.max(y, b) >= 15 - half &&
+            Math.abs(dx * (15 - b) - dy * (15 - a)) <=
+              half * (Math.abs(dx) + Math.abs(dy))
+          );
+        });
+        assert.equal(hits(width, ...points), expected);
+        assert.equal(hits(width, ...points.slice().reverse()), expected);
+      },
+    ),
+  );
+});
+
+void test('a large circle skips segment checks on cards inside it', () => {
+  let reads = 0;
+  const circle = Array.from({length: 2000}, (_, i): Point => {
+    const angle = (2 * Math.PI * i) / 1999;
+    const x = 5000 * Math.cos(angle);
+    const point: Point = [x, 5000 * Math.sin(angle)];
+    Object.defineProperty(point, 0, {
+      get() {
+        reads++;
+        return x;
+      },
+    });
+    return point;
+  });
+  const cards = Array.from({length: 5000}, (_, i) => {
+    const x = (i % 100) * 20;
+    const y = Math.floor(i / 100) * 20;
+    return {getBBox: () => ({minX: x, maxX: x + 10, minY: y, maxY: y + 10})};
+  });
+  assert.ok(!crossesCard(circle, 2, () => cards));
+  assert.ok(reads < circle.length * 2);
 });

@@ -189,7 +189,7 @@ function begin(
   // The host detaches offscreen cards and reuses their DOM. Retain this
   // round's answers by prompt ID and release detached elements immediately.
   const cards = reviewCards(board, selection);
-  function addCards(elements: Iterable<HTMLElement>) {
+  function addCards(elements?: Iterable<HTMLElement>) {
     for (const node of cards(elements)) {
       addHighlights(node, file?.path ?? '', (mark, key) => {
         hasHighlights = true;
@@ -205,9 +205,7 @@ function begin(
     }
   }
   const nodes = '.canvas-node';
-  addCards(
-    Array.from(layer.querySelectorAll<HTMLElement>(':scope > ' + nodes)),
-  );
+  addCards();
   if (!marks.size) {
     new Notice(
       hasHighlights
@@ -305,6 +303,7 @@ export function installRecall(value: unknown, memory: RecallMemory) {
     !wrapper?.ownerDocument.defaultView ||
     !board.view ||
     !board.nodes?.values ||
+    !board.nodes.get ||
     !board.selection?.has
   )
     return null;

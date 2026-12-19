@@ -1,4 +1,5 @@
-import {Notice, setIcon, setTooltip, View} from 'obsidian';
+import {Notice, setTooltip, View} from 'obsidian';
+import {hasNativeControls, iconButton} from './tool-button';
 import type {EventRef, Menu, Plugin} from 'obsidian';
 import {toggleCardBorders, willHideBorders} from './card-borders';
 import {label} from './language';
@@ -40,19 +41,8 @@ export function installSelectionTools(
   const win = wrapper?.ownerDocument.defaultView;
   if (!wrapper || !win?.MutationObserver) return null;
   function control(name: string, icon: string, action: () => void) {
-    const el = createEl('button', {
-      cls: 'clickable-icon canvas-lod-' + name + '-toggle',
-      attr: {type: 'button'},
-    });
-    setIcon(el, icon);
-    el.addEventListener('pointerdown', event => {
-      event.preventDefault();
-      event.stopPropagation();
-    });
-    el.addEventListener('click', event => {
-      event.stopPropagation();
-      action();
-    });
+    const el = iconButton(null, icon, undefined, action);
+    el.classList.add('canvas-lod-' + name + '-toggle');
     return el;
   }
   const border = control('border', BORDER_ICON, () => {
@@ -143,12 +133,7 @@ export function installSelectionTools(
           if (nodeEl) observer.observe(nodeEl, classes);
       }
     }
-    if (
-      !menu?.querySelector(
-        ':scope > .clickable-icon:not(.canvas-lod-border-toggle, .canvas-lod-pin-toggle, .canvas-lod-zen-toggle)',
-      )
-    )
-      return place(null, false, false, false);
+    if (!hasNativeControls(menu)) return place(null, false, false, false);
     const hide = attempt('border control', () => willHideBorders(canvas));
     if (hide !== undefined) state(border, !hide, borderTitle(hide)!);
     const preview = attempt('preview pin', getPin);

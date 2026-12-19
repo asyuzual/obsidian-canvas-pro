@@ -188,6 +188,23 @@ void test('reflow lookup matches a fresh search after edits, anchor reuse and un
   );
 });
 
+void test('mutating context thresholds invalidates cached hits and misses', () => {
+  check(
+    fc.property(word, fc.integer({min: 1, max: 64}), (q, n) => {
+      const text = '左'.repeat(n) + q + '右'.repeat(n);
+      const anchor = mark(text, q);
+      const lookup = new TextLookup();
+      anchor.guard = [n + 1, n + 1, n + 1];
+      for (let i = 0; i < 3; i++) {
+        assert.equal(lookup.locate(text, anchor), undefined);
+        anchor.guard[i] = n;
+        assert.deepEqual(lookup.locate(text, anchor), [n, n + q.length]);
+        anchor.guard[i] = n + 1;
+      }
+    }),
+  );
+});
+
 void test('normalized UTF-16 ranges map back to the correct DOM run and offsets', () => {
   check(
     fc.property(

@@ -1,6 +1,6 @@
 {
   "name": "canvas-lod",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "Draw, organize, and study on the canvas you already know. Get text-aware ink, nested canvases, and spaced repetition without changing how you work.",
   "main": "main.js",
   "scripts": {

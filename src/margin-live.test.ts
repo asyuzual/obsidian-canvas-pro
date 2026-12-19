@@ -1,7 +1,49 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
+import fc from 'fast-check';
+import {check} from './property';
 import type {App} from 'obsidian';
-import {marginLive} from './margin-live';
+import {marginLive, watchComposition} from './margin-live';
+
+void test('focus and input events cannot finish IME composition or restart autosave', () =>
+  check(
+    fc.property(
+      fc.array(
+        fc.constantFrom(
+          'input',
+          'focusout',
+          'focusin',
+          'blur',
+          'compositionstart',
+          'compositionend',
+        ),
+      ),
+      events => {
+        const classes = new Set<string>();
+        const panel = Object.assign(new EventTarget(), {
+          classList: {
+            add: classes.add.bind(classes),
+            remove: classes.delete.bind(classes),
+          },
+        });
+        let pending = true;
+        const composing = watchComposition(
+          panel as unknown as HTMLElement,
+          () => (pending = false),
+          () => (pending = true),
+        );
+        let started = false;
+        for (const type of ['compositionstart', ...events, 'compositionend']) {
+          panel.dispatchEvent(new Event(type));
+          if (type === 'compositionstart') started = true;
+          if (type === 'compositionend') started = false;
+          assert.equal(composing(), started);
+          assert.equal(classes.has('canvas-lod-composing'), started);
+          assert.equal(pending, !started);
+        }
+      },
+    ),
+  ));
 
 function fixture() {
   let value = '';
@@ -91,6 +133,25 @@ void test('margin Live Preview owns a separate draft and preserves untouched sou
     'unload',
   ]);
 });
+
+void test('untouched drafts preserve CRLF and live edits cannot write a linked file', () =>
+  check(
+    fc.property(
+      fc.array(fc.string(), {maxLength: 10}),
+      fc.boolean(),
+      (lines, locked) => {
+        const f = fixture();
+        const text = lines.join('\r\n');
+        const editor = f.open(text, locked);
+        assert.ok(editor);
+        assert.equal(editor.read(), text);
+        f.type(text + '!');
+        assert.equal(editor.read(), locked ? text : text + '!');
+        editor.destroy();
+        assert.equal(f.calls.at(-1), 'unload');
+      },
+    ),
+  ));
 
 void test('locked canvas renders Markdown without opening an editor', () => {
   const f = fixture();

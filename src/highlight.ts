@@ -1,3 +1,4 @@
+import type {EditorView} from '@codemirror/view';
 import type {Editor, EditorPosition} from 'obsidian';
 
 /** Source offsets use the start of the first selected line as zero. */
@@ -116,6 +117,10 @@ export function highlightChange(
     inside ||
     syntax?.highlighted ||
     text.includes('==') ||
+    // A leading or trailing equals sign fuses with the delimiter into
+    // a longer run which the next toggle cannot remove safely.
+    trimmed.startsWith('=') ||
+    trimmed.endsWith('=') ||
     before.endsWith('=') ||
     after.startsWith('=') ||
     escaped(line, start + left.length) ||
@@ -235,4 +240,47 @@ export function editorHighlight(
     text,
     syntax,
   );
+}
+
+// A native table runs a separate Markdown editor for the active cell.
+// Use its offsets: escaped pipes and column padding belong to the outer
+// document and are rewritten by Obsidian as part of this transaction.
+export function highlightCell(view: EditorView, text: string) {
+  const {selection, doc, readOnly} = view.state;
+  const {from, to} = selection.main;
+  if (
+    readOnly ||
+    view.composing ||
+    selection.ranges.length !== 1 ||
+    from === to ||
+    doc.sliceString(from, to) !== text
+  )
+    return false;
+  const first = doc.lineAt(from);
+  const last = doc.lineAt(to);
+  const syntax = markdownSyntax(
+    view.state,
+    undefined,
+    from,
+    to,
+    first.from,
+    last.to,
+  );
+  const change = highlightChange(
+    first.text,
+    from - first.from,
+    last.text,
+    to - last.from,
+    text,
+    syntax,
+  );
+  if (!change) return false;
+  const start = first.from + change.start;
+  view.dispatch({
+    changes: {from: start, to: last.from + change.end, insert: change.text},
+    selection: {anchor: start + change.text.length},
+    userEvent: 'input',
+  });
+  view.focus();
+  return true;
 }

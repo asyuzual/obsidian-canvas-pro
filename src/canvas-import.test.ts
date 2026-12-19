@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
+import fc from 'fast-check';
+import {check} from './property';
 import {
   onCanvasImport,
   watchImportedCards,
@@ -44,6 +46,38 @@ void test('import observers survive a failing subscriber and restore native and 
   bad();
   assert.ok(board.importData === raw);
 });
+
+void test('fallback bursts render only surviving changes, once per ID, with the last value', async () =>
+  check(
+    fc.asyncProperty(
+      fc.array(fc.tuple(fc.nat(8), fc.boolean()), {
+        minLength: 1,
+        maxLength: 60,
+      }),
+      async edits => {
+        const nodes = new Map<string, {id: string; value: number}>();
+        const actual = new Map<string, number>();
+        let renders = 0;
+        const stop = watchImportedCards({nodes}, ({id, value}) => {
+          renders++;
+          actual.set(id, value);
+        });
+        for (const [value, [key, insert]] of edits.entries()) {
+          const id = String(key);
+          if (insert) nodes.set(id, {id, value});
+          else nodes.delete(id);
+        }
+        await Promise.resolve();
+        stop();
+        assert.deepEqual(
+          actual,
+          new Map([...nodes].map(([id, n]) => [id, n.value])),
+        );
+        assert.equal(renders, nodes.size);
+        assert.ok(nodes.set === Map.prototype.set);
+      },
+    ),
+  ));
 
 void test('locked importData falls back to incremental updates without borders or a board scan', async () => {
   for (const methods of [true, false]) {

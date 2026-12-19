@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
+import fc from 'fast-check';
+import {check} from './property';
 import {Text} from '@codemirror/state';
 import {visibleFences} from './code-fences';
 import {MAX_CODE} from './code-language';
@@ -74,6 +76,27 @@ void test('allow in-progress fences, skip empty, excessive and partially parsed 
   assert.deepEqual(read(['~~~', 'x'.repeat(MAX_CODE + 1), '~~~'], [1, -3]), []);
   assert.deepEqual(read(['~~~text', 'print(1)', '~~~'], [1, -3]), []);
 });
+
+void test('only unlabelled fences in view expose their exact source range', () =>
+  check(
+    fc.property(
+      fc.constantFrom('~~~', '```', '~~~~'),
+      fc.boolean(),
+      fc.array(fc.string({unit: 'grapheme'}), {minLength: 1, maxLength: 6}),
+      (fence, labelled, parts) => {
+        const lines = parts.map(part => '行 ' + part.replace(/[\r\n]/gu, ' '));
+        const start = ['🎯', fence + (labelled ? 'ts' : '')];
+        const doc = [...start, ...lines, fence];
+        const from = start.join('\n').length + 1;
+        const found = read(doc, [2, -doc.length], from, from + 1);
+        assert.deepEqual(
+          found,
+          labelled ? [] : [{from, header: from - 1, source: lines.join('\n')}],
+        );
+        assert.deepEqual(read(doc, [2, -doc.length], 0, 1), []);
+      },
+    ),
+  ));
 
 void test('missing editor APIs do not prevent other features from loading', () => {
   assert.deepEqual(codeEditor({} as never, {} as never, {} as never), []);

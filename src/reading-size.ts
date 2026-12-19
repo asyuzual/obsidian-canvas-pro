@@ -1,5 +1,5 @@
 import {BORDERLESS, STICKY} from './card-borders';
-import {watchCardCaret} from './card-caret';
+import {refreshCardCaret, watchCardCaret} from './card-caret';
 import {clearRowLayout, syncRowLayout, watchEditorRows} from './editor-rows';
 import {clearHighlightJoins, syncHighlightJoins} from './highlight-joins';
 import {cardPreview} from './native-zoom';
@@ -16,21 +16,55 @@ interface EditorState {
   root: HTMLElement;
   preview: HTMLElement | null;
   cleanup: Cleanup;
+  refreshMetrics?: () => void;
 }
 
 /** The editor iframe has its own root font size. Resolve the theme's gaps in
  * the preview document so lengths in rem or em have the same value in both. */
 function syncEditorTypography(preview: HTMLElement, root: HTMLElement) {
   const win = preview.ownerDocument.defaultView!;
-  root.style.setProperty(FONT, win.getComputedStyle(preview).fontSize);
   const ruler = preview.createSpan({cls: 'canvas-lod-spacing-probe'});
   try {
     const style = win.getComputedStyle(ruler);
+    // A live card can predate the plugin stylesheet on reload. An unstyled
+    // probe reports zero padding and the preview still uses the body font.
+    // Check the rule itself so themes can intentionally set either gap to 0.
+    if (style.display !== 'none') return false;
+    root.style.setProperty(FONT, win.getComputedStyle(preview).fontSize);
     root.style.setProperty(PARAGRAPH_GAP, style.paddingTop);
     root.style.setProperty(HEADING_GAP, style.paddingBottom);
+    refreshCardCaret(root);
+    return true;
   } finally {
     ruler.remove();
   }
+}
+
+// Keep the last good measurements (or CSS defaults) while styles load.
+export function editorMetrics(
+  preview: HTMLElement,
+  root: HTMLElement,
+  cleanup: Cleanup,
+) {
+  const win = preview.ownerDocument.defaultView!;
+  let frame = 0;
+  const cancel = () => {
+    if (frame) win.cancelAnimationFrame(frame);
+    frame = 0;
+  };
+  const measure = (remaining: number) => {
+    frame = 0;
+    const ready = attempt('editor metrics', () =>
+      syncEditorTypography(preview, root),
+    );
+    if (ready === false && remaining > 0)
+      frame = win.requestAnimationFrame(() => measure(remaining - 1));
+  };
+  cleanup.add(cancel);
+  return () => {
+    cancel();
+    measure(8);
+  };
 }
 
 function clearEditor(root: HTMLElement) {
@@ -149,9 +183,7 @@ export class CardTypography {
   }
 
   readonly refresh = () => {
-    for (const {root, preview} of this.editors.values())
-      if (preview)
-        attempt('editor metrics', () => syncEditorTypography(preview, root));
+    for (const editor of this.editors.values()) editor.refreshMetrics?.();
   };
 
   destroy() {
@@ -198,7 +230,8 @@ export class CardTypography {
     root.classList.toggle(BORDERLESS, borderless);
     root.classList.toggle(STICKY, sticky);
     cleanup.add(() => clearEditor(root));
-    this.editors.set(node, {root, preview, cleanup});
+    const editor: EditorState = {root, preview, cleanup};
+    this.editors.set(node, editor);
     const caret = attempt('card caret', () => watchCardCaret(this.layer, root));
     if (caret) cleanup.add(caret);
     if (frame && this.attachTools) {
@@ -217,7 +250,8 @@ export class CardTypography {
     );
     if (stop) cleanup.add(stop);
     if (preview) {
-      attempt('editor metrics', () => syncEditorTypography(preview, root));
+      editor.refreshMetrics = editorMetrics(preview, root, cleanup);
+      editor.refreshMetrics();
       const release = attempt('editor handoff', () =>
         holdPreviewWhileMounting(preview, root),
       );

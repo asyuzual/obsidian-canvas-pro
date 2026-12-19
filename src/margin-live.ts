@@ -7,6 +7,35 @@ export interface MarginDraft {
   destroy(): void;
 }
 
+// A focusout (including a window switch) may precede compositionend.
+// Only the IME can confirm that a candidate has become committed text.
+export function watchComposition(
+  panel: HTMLElement,
+  cancel: () => void,
+  changed: () => void,
+) {
+  let composing = false;
+  panel.addEventListener(
+    'compositionstart',
+    () => {
+      composing = true;
+      cancel();
+      panel.classList.add('canvas-lod-composing');
+    },
+    true,
+  );
+  panel.addEventListener(
+    'compositionend',
+    () => {
+      composing = false;
+      panel.classList.remove('canvas-lod-composing');
+      changed();
+    },
+    true,
+  );
+  return () => composing;
+}
+
 interface MarkdownEmbed {
   editable: boolean;
   text: string;

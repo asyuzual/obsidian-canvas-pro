@@ -1,6 +1,59 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {clearRowLayout, syncRowLayout, watchEditorRows} from './editor-rows';
+import fc from 'fast-check';
+import {check} from './property';
+import {
+  clearRowLayout,
+  flushEditorRows,
+  syncRowLayout,
+  watchEditorRows,
+} from './editor-rows';
+
+void test('a redraw restores blank line spacing before the caret is measured', () => {
+  const pending: MutationRecord[] = [];
+  class Observer {
+    observe() {}
+    disconnect() {}
+    takeRecords() {
+      return pending.splice(0);
+    }
+  }
+  let gap = false;
+  const row = {
+    matches: () => true,
+    closest: () => row,
+    hasAttribute: () => gap,
+  };
+  const root = {
+    ownerDocument: {defaultView: {MutationObserver: Observer}},
+    contains: () => true,
+    querySelectorAll: () => [row],
+  } as unknown as HTMLElement;
+  let calls = 0;
+  const stop = watchEditorRows(root, () => {
+    gap = true;
+    calls++;
+  });
+  const redraw = () => {
+    gap = false;
+    pending.push({
+      target: row,
+      type: 'attributes',
+      attributeName: 'data-cif-row',
+    } as unknown as MutationRecord);
+  };
+  redraw();
+  flushEditorRows({} as HTMLElement);
+  assert.equal(gap, false);
+  flushEditorRows(root);
+  assert.ok(gap);
+  flushEditorRows(root);
+  assert.equal(calls, 2);
+  stop();
+  redraw();
+  flushEditorRows(root);
+  assert.equal(gap, false);
+});
 
 void test('updating one line only revisits that row and its preceding sibling once', () => {
   let notify!: (records: MutationRecord[]) => void;
@@ -86,12 +139,15 @@ void test('updating one line only revisits that row and its preceding sibling on
 void test('recycled lines release stale indent depth and recalculate spacing', () => {
   const attrs = new Map<string, string>();
   const style = new Map<string, string>();
+  const br = {tagName: 'BR', matches: (s: string) => s === 'br:only-child'};
   const source = {
+    firstChild: br as unknown,
+    lastChild: br,
     nextElementSibling: {
       classList: {contains: () => true},
       matches: () => false,
     },
-    firstElementChild: {matches: (s: string): boolean => s === 'br:only-child'},
+    firstElementChild: br,
     classList: {contains: () => false},
     matches: (s: string) => s.startsWith('.cm-line'),
     querySelector: () => indent,
@@ -108,14 +164,23 @@ void test('recycled lines release stale indent depth and recalculate spacing', (
   const row = source as unknown as HTMLElement;
   syncRowLayout(row);
   assert.equal(attrs.get('data-cif-row'), 'blank gap');
-  source.firstElementChild.matches = () => false;
-  indent = {className: 'cm-hmd-list-indent cm-hmd-list-indent-3'};
-  syncRowLayout(row);
-  assert.equal(attrs.get('data-cif-row'), 'continuation');
-  assert.equal(style.get('--canvas-lod-parent-level'), '2');
-  indent = undefined;
-  syncRowLayout(row);
-  assert.equal(attrs.size + style.size, 0);
+  check(
+    fc.property(fc.integer({min: 1, max: 32}), level => {
+      source.firstChild = {nodeType: 3};
+      syncRowLayout(row);
+      assert.equal(attrs.size + style.size, 0);
+      indent = {className: 'cm-hmd-list-indent cm-hmd-list-indent-' + level};
+      syncRowLayout(row);
+      assert.equal(attrs.get('data-cif-row'), 'continuation');
+      assert.equal(style.get('--canvas-lod-parent-level'), String(level - 1));
+      indent = undefined;
+      source.firstChild = br;
+      syncRowLayout(row);
+      assert.equal(attrs.get('data-cif-row'), 'blank gap');
+      assert.equal(style.size, 0);
+    }),
+  );
+  source.firstChild = {nodeType: 3};
   indent = {className: 'cm-hmd-list-indent-1'};
   syncRowLayout(row);
   clearRowLayout({querySelectorAll: () => [row]} as unknown as HTMLElement);

@@ -1,10 +1,11 @@
 import type {Extension} from '@codemirror/state';
-import type {EditorView} from '@codemirror/view';
-import {Cleanup} from './lifecycle';
+import type {EditorView, RectangleMarker} from '@codemirror/view';
+import {attempt, Cleanup} from './lifecycle';
 import {parseScale} from './viewport';
 
 const WIDTH = '--canvas-lod-caret-width';
 const COMPOSING = 'canvas-lod-composing';
+const PAINTED = 'canvas-lod-caret-painted';
 
 function caretSurface(view: EditorView) {
   const root = view.dom.ownerDocument.documentElement;
@@ -16,44 +17,156 @@ function caretSurface(view: EditorView) {
   return view.dom.closest('.canvas-lod-margin-editor') ? 'margin' : undefined;
 }
 
-// Canvas uses the browser caret for the main insertion point. Let CodeMirror
-// measure the same position, including wraps, empty lines and bidi text.
-export function cardCaret(cm: typeof import('@codemirror/view')): Extension {
-  if (!cm.layer || !cm.RectangleMarker?.forRange) return [];
-  return cm.layer({
-    above: true,
-    class: 'canvas-lod-caret-layer',
-    updateOnDocViewUpdate: false,
-    update(update) {
-      return (
-        (update.selectionSet ||
+type ViewModule = typeof import('@codemirror/view');
+
+// Obsidian can focus an editor before CardTypography attaches its iframe.
+const wake = new WeakMap<HTMLElement, () => void>();
+
+export function refreshCardCaret(root: HTMLElement) {
+  const editor = root.querySelector<HTMLElement>(
+    '.mod-inside-iframe .cm-editor',
+  );
+  if (editor) wake.get(editor)?.();
+}
+
+// Obsidian does not reconfigure an already open Canvas iframe when editor
+// extensions are registered. Refresh only that editor, preserving its draft.
+export function refreshOpenCardEditors(canvas: unknown) {
+  interface Card {
+    isEditing?: boolean;
+    child?: {
+      editor?: {cm?: EditorView};
+      editMode?: {updateOptions?(): void};
+    };
+  }
+  const board = canvas as {selection?: ReadonlySet<Card>};
+  for (const card of board?.selection ?? []) {
+    if (!card.isEditing) continue;
+    const view = card.child?.editor?.cm;
+    if (
+      view &&
+      !view.composing &&
+      !wake.has(view.dom) &&
+      view.dom.closest('.markdown-source-view.mod-inside-iframe')
+    )
+      card.child?.editMode?.updateOptions?.();
+  }
+}
+
+function readCaret(cm: ViewModule, view: EditorView) {
+  if (!view.hasFocus || view.state.readOnly) return;
+  const {main, ranges} = view.state.selection;
+  if (!main.empty || ranges.length !== 1) return;
+  const surface = caretSurface(view);
+  if (!surface) return;
+  let name = 'canvas-lod-caret';
+  // Card highlights have a light backing even in dark mode. Comments use
+  // the theme background on both highlighted and unhighlighted text.
+  if (surface === 'card') {
+    const {node} = view.domAtPos(main.head);
+    const el = node.nodeType === 1 ? (node as Element) : node.parentElement;
+    if (el?.closest('.cm-highlight, .cm-formatting-highlight'))
+      name += ' canvas-lod-caret-on-light';
+  }
+  const [marker] = cm.RectangleMarker.forRange(view, name, main);
+  if (
+    !marker ||
+    !Number.isFinite(marker.left) ||
+    !Number.isFinite(marker.top) ||
+    !Number.isFinite(marker.height) ||
+    marker.height <= 0
+  )
+    return;
+  return marker;
+}
+
+// A globally registered cm.layer measures even ordinary Markdown editors
+// on redraw. Only request a read/write pass for a focused card or comment.
+export function cardCaret(cm: ViewModule, lifetime?: AbortSignal): Extension {
+  if (!cm.ViewPlugin?.define || !cm.RectangleMarker?.forRange) return [];
+  return cm.ViewPlugin.define(view => {
+    let layer: HTMLElement | undefined;
+    let drawn: RectangleMarker | undefined;
+    let stopped = false;
+
+    function clear() {
+      if (!layer) return;
+      lifetime?.removeEventListener('abort', clear);
+      view.scrollDOM.classList.remove(PAINTED);
+      layer.remove();
+      layer = undefined;
+      drawn = undefined;
+    }
+
+    const measure = {
+      read() {
+        if (stopped || lifetime?.aborted) return;
+        return attempt('caret position', () => readCaret(cm, view));
+      },
+      write(marker?: RectangleMarker) {
+        if (stopped || lifetime?.aborted) return;
+        if (!marker) {
+          // Keep the layer through selections and IME so the brief focus
+          // animation doesn't restart when the insertion point returns.
+          if (drawn) {
+            view.scrollDOM.classList.remove(PAINTED);
+            layer?.replaceChildren();
+            drawn = undefined;
+          }
+          return;
+        }
+        if (!layer) {
+          layer = view.scrollDOM.appendChild(
+            createDiv({
+              cls: 'cm-layer cm-layer-above canvas-lod-caret-layer',
+              attr: {'aria-hidden': 'true'},
+            }),
+          );
+          lifetime?.addEventListener('abort', clear, {once: true});
+        }
+        // RectangleMarker coordinates are scaled relative to the scroller.
+        const {scaleX, scaleY} = view;
+        const transform =
+          scaleX === 1 && scaleY === 1
+            ? ''
+            : 'scale(' + 1 / scaleX + ', ' + 1 / scaleY + ')';
+        if (layer.style.transform !== transform)
+          layer.style.transform = transform;
+        const old = layer.firstElementChild as HTMLElement | null;
+        if (old && drawn && marker.eq(drawn)) return;
+        if (!old || !drawn || !marker.update(old, drawn))
+          layer.replaceChildren(marker.draw());
+        if (!drawn) view.scrollDOM.classList.add(PAINTED);
+        drawn = marker;
+      },
+    };
+    const schedule = () => {
+      if (stopped || lifetime?.aborted) return;
+      if (!view.hasFocus || !caretSurface(view)) return clear();
+      view.requestMeasure(measure);
+    };
+    wake.set(view.dom, schedule);
+    schedule();
+    return {
+      update(update) {
+        if (
+          update.selectionSet ||
           update.docChanged ||
           update.focusChanged ||
+          update.geometryChanged ||
           update.viewportChanged ||
-          update.transactions.some(t => t.reconfigured)) &&
-        !!caretSurface(update.view)
-      );
-    },
-    markers(view) {
-      if (!view.hasFocus || view.state.readOnly) return [];
-      const {main, ranges} = view.state.selection;
-      if (!main.empty || ranges.length !== 1) return [];
-      const surface = caretSurface(view);
-      if (!surface) return [];
-      // Margin notes use the theme background even on highlighted text.
-      if (surface === 'margin')
-        return cm.RectangleMarker.forRange(view, 'canvas-lod-caret', main);
-      // Card highlights have a light backing even in dark mode.
-      const {node} = view.domAtPos(main.head);
-      const el = node.nodeType === 1 ? (node as Element) : node.parentElement;
-      const highlighted = el?.closest(
-        '.cm-highlight, .cm-formatting-highlight',
-      );
-      const name = highlighted
-        ? 'canvas-lod-caret canvas-lod-caret-on-light'
-        : 'canvas-lod-caret';
-      return cm.RectangleMarker.forRange(view, name, main);
-    },
+          update.transactions.some(t => t.reconfigured)
+        )
+          schedule();
+      },
+      // Live Preview can change line wrapping without moving the selection.
+      docViewUpdate: schedule,
+      destroy() {
+        stopped = true;
+        wake.delete(view.dom);
+        clear();
+      },
+    };
   });
 }
 
@@ -86,6 +199,7 @@ export function watchCardCaret(layer: HTMLElement, root: HTMLElement) {
   try {
     observer.observe(layer, {attributes: true, attributeFilter: ['style']});
     zoom();
+    refreshCardCaret(root);
     doc.addEventListener(
       'compositionstart',
       () => root.classList.add(COMPOSING),

@@ -2,6 +2,7 @@ import type {App, FileView, View} from 'obsidian';
 import {CanvasDrawings, supportsDrawing} from './canvas-drawing';
 import {CanvasInk, supportsInk} from './canvas-ink';
 import {watchMarginNotes} from './canvas-import';
+import {installCardTables} from './card-tables';
 import {installCardBorders} from './card-borders';
 import {installCodePreview} from './code-preview';
 import {installSelectionTools} from './card-menu';
@@ -83,9 +84,25 @@ export class CanvasSession extends Features {
       this.comments = textTools?.comments;
       return textTools;
     });
+    let tables: ReturnType<typeof installCardTables>;
+    this.mount(label('表格', 'Tables'), () => {
+      tables = installCardTables(canvas);
+      return tables;
+    });
     this.mount(label('排版', 'Typography'), () => {
       if (!layer) return null;
-      this.typography = new CardTypography(layer, textTools?.attach);
+      this.typography = new CardTypography(layer, (node, frame) => {
+        const text = attempt('text actions', () =>
+          textTools?.attach(node, frame),
+        );
+        const table = attempt('table controls', () =>
+          tables?.attach(node, frame),
+        );
+        return () => {
+          if (table) attempt('remove table controls', table);
+          if (text) attempt('remove text actions', text);
+        };
+      });
       return this.typography;
     });
     this.mount(label('评论标记', 'Comment markers'), () =>

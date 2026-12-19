@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import fc from 'fast-check';
-import {editorHighlight, highlightChange} from './highlight';
+import {EditorState, type TransactionSpec} from '@codemirror/state';
+import type {EditorView} from '@codemirror/view';
+import {editorHighlight, highlightChange, highlightCell} from './highlight';
 import {check} from './property';
 
 void test('ordinary text highlights restore the exact original selection and surrounding text', () =>
@@ -195,3 +197,56 @@ void test('editor Markdown tokens protect syntax and confirm real marker boundar
     text: 'word',
   });
 });
+
+void test('a native table cell toggles text reversibly or rejects unsafe delimiters', () =>
+  check(
+    fc.property(
+      fc.array(fc.constantFrom('文', 'a', '🌻', ' ', '=', '*', '1'), {
+        maxLength: 36,
+      }),
+      fc.boolean(),
+      (chars, backwards) => {
+        const word = chars.join('').trim();
+        const prefix = 'A | ';
+        const suffix = ' | `code`';
+        const doc = prefix + word + suffix;
+        const from = prefix.length;
+        const to = from + word.length;
+        const cell = {
+          state: EditorState.create({
+            doc,
+            selection: backwards
+              ? {anchor: to, head: from}
+              : {anchor: from, head: to},
+          }),
+          dispatch(spec: TransactionSpec) {
+            this.state = this.state.update(spec).state;
+          },
+          focus() {},
+        };
+        const view = cell as unknown as EditorView;
+        assert.equal(highlightCell(view, word + '!'), false);
+        if (
+          !word ||
+          word.startsWith('=') ||
+          word.endsWith('=') ||
+          word.includes('==')
+        ) {
+          if (!word.startsWith('==') || !word.endsWith('=='))
+            assert.equal(highlightCell(view, word), false);
+        } else {
+          assert.equal(highlightCell(view, word), true);
+          assert.equal(
+            cell.state.doc.toString(),
+            prefix + '==' + word + '==' + suffix,
+          );
+          cell.dispatch({selection: {anchor: from + 2, head: to + 2}});
+          assert.equal(highlightCell(view, word), true);
+        }
+        const code = doc.lastIndexOf('code');
+        cell.dispatch({selection: {anchor: code, head: code + 4}});
+        assert.equal(highlightCell(view, 'code'), false);
+        assert.equal(cell.state.doc.toString(), doc);
+      },
+    ),
+  ));

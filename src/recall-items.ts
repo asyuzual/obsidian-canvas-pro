@@ -39,27 +39,52 @@ export function scope(board: RecallBoard) {
   return set;
 }
 
-/** Resolve cards by the IDs captured when review was requested. Canvas can
- * replace a card and its element on undo. Reindex at most once per batch. */
+/** Resolve the captured IDs against the current board. A selected round
+ * never needs to enumerate cards outside its scope, even on first paint. */
 export function reviewCards(
   board: RecallBoard,
   selection: ReadonlySet<string> | null,
 ) {
   const owners = new WeakMap<HTMLElement, string>();
-  return (elements: Iterable<HTMLElement>) => {
+  function index(initial?: Note[]) {
+    function add(node: Note) {
+      if (!node.nodeEl) return;
+      owners.set(node.nodeEl, node.id);
+      if (initial && node.nodeEl.parentElement === board.canvasEl)
+        initial.push(node);
+    }
+    if (selection) {
+      for (const id of selection) {
+        const node = board.nodes.get(id);
+        if (node?.id === id) add(node);
+      }
+    } else {
+      for (const node of board.nodes.values()) add(node);
+    }
+  }
+  function owner(el: HTMLElement) {
+    const id = owners.get(el);
+    const node = id === undefined ? undefined : board.nodes.get(id);
+    return node?.nodeEl === el && node.id === id ? node : undefined;
+  }
+  return (elements?: Iterable<HTMLElement>) => {
     const cards: Note[] = [];
+    if (!elements) {
+      index(cards);
+      return cards;
+    }
     let indexed = false;
     for (const el of elements) {
       if (el.parentElement !== board.canvasEl) continue;
-      if (!indexed && !owners.has(el)) {
-        for (const node of board.nodes.values())
-          if (node.nodeEl) owners.set(node.nodeEl, node.id);
+      let node = owner(el);
+      // Undo can transfer a reused element to a different node. A stale
+      // association is a cache miss even when the element is still mounted.
+      if (!node && !indexed) {
+        index();
         indexed = true;
+        node = owner(el);
       }
-      const id = owners.get(el);
-      if (id === undefined || (selection && !selection.has(id))) continue;
-      const node = board.nodes.get(id);
-      if (node?.nodeEl === el) cards.push(node);
+      if (node) cards.push(node);
     }
     return cards;
   };

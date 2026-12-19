@@ -75,8 +75,11 @@ export function reversibleEdge(value: unknown) {
 export function reverseArrow(value: unknown, edge: Edge) {
   const c = value as Board;
   if (!edge || reversibleEdge(c) !== edge) return false;
-  const {from, to} = edge;
-  const before = edge.getData();
+  // Keep the original endpoints and metadata independent of host setters
+  // that may mutate their arguments or the objects returned by getData().
+  const from = {...edge.from};
+  const to = {...edge.to};
+  const before = structuredClone(edge.getData());
   const swap = from.end === 'none';
   const start = swap ? to : from;
   const finish = swap ? from : to;
@@ -102,7 +105,7 @@ export function reverseArrow(value: unknown, edge: Edge) {
   try {
     // update maintains the native edge indexes. setData alone does not.
     edge.update({...start, end: 'none'}, {...finish, end: 'arrow'});
-    edge.setData(next);
+    edge.setData(structuredClone(next));
     const saved = edge.getData();
     if (!sameData({fromEnd: 'none', toEnd: 'arrow', ...saved}, next))
       throw new Error('Incomplete edge update');

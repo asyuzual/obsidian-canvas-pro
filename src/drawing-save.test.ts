@@ -46,19 +46,22 @@ function setup(image = 'image') {
   return {file, scene, view, vault, log, copies, close};
 }
 
-void test('host failures always reject with Errors, including non-Error reasons', async () => {
-  const {view, vault, file, close} = setup();
-  view.saveWithOutcome = async () => {
-    AbortSignal.abort('offline').throwIfAborted();
-    return {status: 'failed'};
-  };
-  await assert.rejects(close(), {name: 'Error', message: 'offline'});
-  view.saveWithOutcome = async () => ({status: 'persisted'});
-  const detach = drawingCloser(view, vault, file, () => {
-    AbortSignal.abort(null).throwIfAborted();
-  });
-  await assert.rejects(detach(), Error);
-});
+void test('host failures always reject with Errors and preserve string messages', () =>
+  check(
+    fc.asyncProperty(fc.string(), fc.jsonValue(), async (message, reason) => {
+      const {view, vault, file, close} = setup();
+      view.saveWithOutcome = async () => {
+        AbortSignal.abort(message).throwIfAborted();
+        return {status: 'failed'};
+      };
+      await assert.rejects(close(), {name: 'Error', message});
+      view.saveWithOutcome = async () => ({status: 'persisted'});
+      const detach = drawingCloser(view, vault, file, () => {
+        AbortSignal.abort(reason).throwIfAborted();
+      });
+      await assert.rejects(detach(), Error);
+    }),
+  ));
 
 void test('manual failures and missing snapshots leave the editor open for retry', () =>
   check(

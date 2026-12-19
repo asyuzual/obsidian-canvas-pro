@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
+import fc from 'fast-check';
+import {check} from './property';
 import {locateMargin, marginAnchor} from './margin-anchor';
 import type {MarginNote} from './margin-notes';
 
@@ -39,6 +41,24 @@ void test('identical words retain separate context across edits, formatting and 
   assert.equal(locateMargin('🐈先相同输入后输出', last), undefined);
   assert.equal(locateMargin(text, legacy('相同')), undefined);
 });
+
+void test('legacy comments resolve exactly one literal occurrence including overlaps', () =>
+  check(
+    fc.property(
+      fc.array(fc.constantFrom('a', '中', '🎈'), {maxLength: 60}),
+      fc.array(fc.constantFrom('a', '中', '🎈'), {minLength: 1, maxLength: 6}),
+      (input, word) => {
+        const text = input.join('');
+        const quote = word.join('');
+        const start = text.indexOf(quote);
+        const unique = start >= 0 && text.lastIndexOf(quote) === start;
+        assert.deepEqual(
+          locateMargin(text, legacy(quote)),
+          unique ? [start, start + quote.length] : undefined,
+        );
+      },
+    ),
+  ));
 
 void test('a wrapped bilingual selection keeps its rendered UTF-16 offsets', () => {
   const quote = ' **critical** \n ==区 域== \u200B snake_case ';

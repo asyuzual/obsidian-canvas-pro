@@ -43,6 +43,7 @@ export class CanvasInk {
   private pointer?: number;
   private gestureFile?: unknown;
   private live?: InkStroke;
+  private eraserHit?: (x: number, y: number) => InkStroke | undefined;
 
   constructor(private readonly canvas: Board) {
     const host = canvas.wrapperEl;
@@ -229,7 +230,7 @@ export class CanvasInk {
         points: [],
         width: 2.5 / this.layer.scale,
       };
-    }
+    } else this.eraserHit = this.layer.startEraser();
     this.sample(e);
   };
 
@@ -255,8 +256,8 @@ export class CanvasInk {
           Math.hypot(x - prev[0], y - prev[1]) * this.layer.scale >= 0.65
         )
           points.push([x, y]);
-      } else if (this.tool === 'eraser') {
-        const hit = this.layer.hit(s.clientX, s.clientY);
+      } else if (this.eraserHit) {
+        const hit = this.eraserHit(s.clientX, s.clientY);
         if (hit) this.store.remove(hit);
       }
     }
@@ -306,6 +307,7 @@ export class CanvasInk {
     if (id !== undefined && this.canvas.wrapperEl.hasPointerCapture(id))
       this.canvas.wrapperEl.releasePointerCapture(id);
     this.live = undefined;
+    this.eraserHit = undefined;
     this.layer.preview(null);
   }
 

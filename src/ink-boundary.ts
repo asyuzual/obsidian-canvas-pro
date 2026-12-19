@@ -9,6 +9,7 @@ export interface InkBounds {
 
 type Card = {getBBox(): InkBounds; nodeEl?: HTMLElement};
 const axes = [0, 1] as const;
+const BLOCK = 32;
 
 // Clip the segment's parameter interval to the card on both axes. Parallel
 // segments (including single dots) must already lie inside that axis's span.
@@ -33,7 +34,32 @@ function intersects(a: Point, b: Point, box: InkBounds, radius: number) {
   return true;
 }
 
-/** Query the board index once, then test the actual path between samples. */
+// The first segment in each block starts at the previous block's last point.
+// Include it in both the padded bounds and the exact intersection test.
+function blockBounds(points: readonly Point[], start: number, radius: number) {
+  const end = Math.min(start + BLOCK, points.length);
+  let [minX, minY] = points[Math.max(0, start - 1)];
+  let maxX = minX;
+  let maxY = minY;
+  for (let i = start; i < end; i++) {
+    const [x, y] = points[i];
+    minX = Math.min(minX, x);
+    maxX = Math.max(maxX, x);
+    minY = Math.min(minY, y);
+    maxY = Math.max(maxY, y);
+  }
+  return {
+    start,
+    end,
+    minX: minX - radius,
+    maxX: maxX + radius,
+    minY: minY - radius,
+    maxY: maxY + radius,
+  };
+}
+
+/** Query the board index once. A card inside a large circle can usually
+ * be ruled out by the block bounds without testing a single segment. */
 export function crossesCard(
   points: readonly Point[],
   width: number,
@@ -41,27 +67,32 @@ export function crossesCard(
 ): boolean {
   if (!points.length) return false;
   const radius = width / 2;
-  let [minX, minY] = points[0];
-  let [maxX, maxY] = points[0];
-  for (const [x, y] of points) {
-    minX = Math.min(minX, x);
-    maxX = Math.max(maxX, x);
-    minY = Math.min(minY, y);
-    maxY = Math.max(maxY, y);
+  const blocks = [blockBounds(points, 0, radius)];
+  let {minX, maxX, minY, maxY} = blocks[0];
+  for (let start = BLOCK; start < points.length; start += BLOCK) {
+    const block = blockBounds(points, start, radius);
+    blocks.push(block);
+    minX = Math.min(minX, block.minX);
+    maxX = Math.max(maxX, block.maxX);
+    minY = Math.min(minY, block.minY);
+    maxY = Math.max(maxY, block.maxY);
   }
-  const nodes = lookup({
-    minX: minX - radius,
-    maxX: maxX + radius,
-    minY: minY - radius,
-    maxY: maxY + radius,
-  });
-  for (const node of nodes) {
+  for (const node of lookup({minX, maxX, minY, maxY})) {
     if (node.nodeEl?.classList.contains('canvas-node-group')) continue;
     const box = node.getBBox();
-    let previous = points[0];
-    for (const point of points) {
-      if (intersects(previous, point, box, radius)) return true;
-      previous = point;
+    for (const block of blocks) {
+      if (
+        box.maxX < block.minX ||
+        box.minX > block.maxX ||
+        box.maxY < block.minY ||
+        box.minY > block.maxY
+      )
+        continue;
+      let previous = points[Math.max(0, block.start - 1)];
+      for (let i = block.start; i < block.end; i++) {
+        if (intersects(previous, points[i], box, radius)) return true;
+        previous = points[i];
+      }
     }
   }
   return false;

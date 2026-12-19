@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
+import fc from 'fast-check';
+import {check} from './property';
 import type {OpenViewState, TFile, View} from 'obsidian';
 import {NestedHistory, restoreVisit} from './nested-history';
 
@@ -152,19 +154,35 @@ void test('a deleted parent and failed opens preserve the previous route', async
   );
 });
 
-void test('a pending open cannot stack clicks or commit a superseded destination', async () => {
-  const files = ['A', 'B', 'C'].map(canvas);
-  const [a, b, c] = files;
-  const {route, calls, leaf, switchTo} = tab(a, files);
-  const pending = route.navigate(leaf.view, b);
-  assert.equal(route.opening, true);
-  const duplicate = route.navigate(leaf.view, c);
-  switchTo(c);
-  await Promise.all([pending, duplicate]);
-  assert.equal(calls.length, 1);
-  assert.equal(route.opening, false);
-  assert.equal(route.parents.length, 0);
-});
+void test('a pending open follows renames and rejects stale files and duplicate clicks', () =>
+  check(
+    fc.asyncProperty(
+      fc.constantFrom('rename', 'replace', 'delete', 'switch'),
+      fc.integer({min: 1, max: 10}),
+      fc.string(),
+      async (change, count, name) => {
+        const files = ['A', 'B', 'C'].map(canvas);
+        const [a, b, c] = files;
+        const {route, calls, leaf, switchTo} = tab(a, files);
+        const pending = route.navigate(leaf.view, b);
+        assert.equal(route.opening, true);
+        const clicks = Array.from({length: count}, () =>
+          route.navigate(leaf.view, c),
+        );
+        if (change === 'rename') b.path = 'Moved/' + name + '.canvas';
+        if (change === 'replace') files[1] = canvas('B');
+        if (change === 'delete') files.splice(1, 1);
+        if (change === 'switch') switchTo(c);
+        await Promise.all([pending, ...clicks]);
+        assert.equal(calls.length, 1);
+        assert.equal(route.opening, false);
+        assert.deepEqual(
+          route.parents.map(visit => visit.file),
+          change === 'rename' ? [a] : [],
+        );
+      },
+    ),
+  ));
 
 void test('viewport fallback preserves zero zoom and skips stale or unsupported views', async () => {
   const a = canvas('A');

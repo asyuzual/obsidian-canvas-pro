@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {test} from 'node:test';
+import fc from 'fast-check';
+import {check} from './property';
 import type {AllCanvasNodeData, CanvasData} from 'obsidian/canvas';
 import {
   checkParentSource,
@@ -316,45 +318,75 @@ void test('disk errors or a wrong read-back trigger one verified rollback, inclu
   }
 });
 
-void test('a failed pending save cannot roll back over a newer edit or another file', async () => {
-  for (const changed of ['edit', 'file']) {
-    const {edit, writes} = transaction();
-    edit.save = async () => {
-      await Promise.resolve();
-      throw new Error('Write failed');
-    };
-    const pending = replaceParent(edit, before, after);
-    if (changed === 'file') edit.current = () => false;
-    else edit.read().nodes[0].x = 999;
-    await assert.rejects(pending, /Write failed/);
-    assert.deepEqual(writes, [after]);
-    if (changed === 'edit') assert.equal(edit.read().nodes[0].x, 999);
-  }
+// Exercise both failure points and perturb each side of the rollback
+// guard before or during the asynchronous disk check.
+const conflicts = fc.record({
+  failure: fc.constantFrom('save', 'child'),
+  disk: fc.constantFrom('same', 'changed', 'unreadable'),
+  live: fc.constantFrom('same', 'file', 'stack', 'extension', 'position'),
+  duringRead: fc.boolean(),
+  reorder: fc.boolean(),
+  position: fc.integer().filter(x => x !== box.x && x !== box.y),
+  extra: fc.jsonValue(),
 });
 
-void test('an external disk revision or a later edit during the rollback check stops recovery', async () => {
-  for (const changed of ['disk', 'view', 'neither']) {
-    const {edit, writes} = transaction();
-    let begins = 0;
-    edit.begin = () => {
-      begins++;
-    };
-    const save = edit.save.bind(edit);
-    edit.save = async () => {
-      if (writes.length === 1) throw new Error('Save failed');
-      return save();
-    };
-    edit.mayRestore = async written => {
-      assert.deepEqual(written, after);
-      await Promise.resolve();
-      if (changed === 'view') edit.read().nodes[0].x = 42;
-      return changed !== 'disk';
-    };
-    await assert.rejects(replaceParent(edit, before, after), /Save failed/);
-    assert.deepEqual(writes, changed === 'neither' ? [after, before] : [after]);
-    assert.equal(begins, 1);
-  }
-});
+void test('rollback requires the same disk revision, active file, order and complete live graph', () =>
+  check(
+    fc.asyncProperty(conflicts, async scenario => {
+      const {failure, disk, live, duringRead, reorder} = scenario;
+      const {edit, writes, saves} = transaction();
+      const expected = structuredClone(after);
+      if (reorder) expected.nodes.reverse();
+      const apply = edit.replace.bind(edit);
+      edit.replace = data => {
+        if (reorder && !writes.length) data.nodes.reverse();
+        apply(data);
+      };
+      function intervene() {
+        const model = edit.read();
+        if (live === 'file') edit.current = () => false;
+        if (live === 'stack') model.nodes.reverse();
+        if (live === 'position') model.nodes[0].x = scenario.position;
+        if (live === 'extension')
+          (model.edges[0].canvasLodToNodes as unknown[]).push(scenario.extra);
+      }
+      const fail = async () => {
+        await Promise.resolve();
+        if (!duringRead) intervene();
+        throw new Error('Conflict');
+      };
+      const save = edit.save.bind(edit);
+      if (failure === 'child') edit.verifyChild = fail;
+      else edit.save = restoring => (restoring ? save() : fail());
+      edit.mayRestore = async written => {
+        assert.deepEqual(written, expected);
+        await Promise.resolve();
+        if (duringRead) intervene();
+        if (disk === 'unreadable') throw new Error('Disk unavailable');
+        return disk === 'same';
+      };
+      const copies: CanvasData[] = [];
+      edit.recover = async snapshot => {
+        copies.push(snapshot);
+      };
+      let begins = 0;
+      edit.begin = () => begins++;
+      await assert.rejects(
+        replaceParent(edit, before, after),
+        /Conflict|Disk unavailable/,
+      );
+      const rollback = live === 'same' && disk === 'same';
+      assert.equal(begins, 1);
+      assert.deepEqual(writes, rollback ? [expected, before] : [expected]);
+      const saved = failure === 'child' ? [expected] : [];
+      if (rollback) saved.push(before);
+      assert.deepEqual(saves, saved);
+      assert.deepEqual(copies, rollback ? [] : [before]);
+      if (live === 'position')
+        assert.equal(edit.read().nodes[0].x, scenario.position);
+      assert.deepEqual(after.edges[0].canvasLodToNodes, ['t']);
+    }),
+  ));
 
 void test('an incomplete rollback never writes a second partial graph to disk', async () => {
   const {edit, saves} = transaction();
@@ -410,31 +442,6 @@ void test('the child content, path and identity are checked again after saving t
       assert.deepEqual(edit.read(), before);
     }
     assert.equal(reads, 2);
-  }
-});
-
-void test('a child conflict with a later parent edit keeps an independent original snapshot', async () => {
-  for (const change of ['view', 'disk', 'read failure']) {
-    const {edit, saves} = transaction();
-    edit.verifyChild = async () => {
-      if (change === 'view') edit.read().nodes[0].x = 99;
-      throw new Error('Missing child');
-    };
-    edit.mayRestore = async () => {
-      if (change === 'read failure') throw new Error('Disk unavailable');
-      return change !== 'disk';
-    };
-    const copies: CanvasData[] = [];
-    edit.recover = async snapshot => {
-      copies.push(snapshot);
-    };
-    await assert.rejects(
-      replaceParent(edit, before, after),
-      /Missing child|Disk unavailable/,
-    );
-    assert.deepEqual(saves, [after]);
-    assert.deepEqual(copies, [before]);
-    if (change === 'view') assert.equal(edit.read().nodes[0].x, 99);
   }
 });
 
@@ -626,28 +633,12 @@ void test('graph checks compare nested extensions and reject duplicate records',
   assert.ok(!sameGraph({...before, annotations: {version: 1}}, before));
 });
 
-void test('a failed save cannot roll back across a change in imported order or nested fields', async () => {
-  for (const change of ['stack', 'extension']) {
-    const {edit, writes} = transaction();
-    edit.replace = data => {
-      data.nodes.reverse();
-      writes.push(data);
-      edit.read = () => data;
-    };
-    edit.save = async () => {
-      if (change === 'stack') edit.read().nodes.reverse();
-      else (edit.read().edges[0].canvasLodToNodes as string[]).push('newer');
-      throw new Error('Write failed');
-    };
-    await assert.rejects(replaceParent(edit, before, after), /Write failed/);
-    assert.equal(writes.length, 1);
-    assert.deepEqual(after.edges[0].canvasLodToNodes, ['t']);
-  }
-});
-
-function withHistory(current: number) {
+function withHistory(current: number, capacity = 3) {
   const {edit} = transaction();
-  const entries = [before, before, before].map((d, i) => ({...d, cursor: i}));
+  const entries = Array.from({length: capacity}, (_, cursor) => ({
+    ...before,
+    cursor,
+  }));
   const history = {data: [...entries] as CanvasData[], current};
   const host = {
     data: before,
@@ -661,7 +652,7 @@ function withHistory(current: number) {
         if (!pending) return;
         history.data.length = history.current + 1;
         history.data.push(pending);
-        if (history.data.length > 3) history.data.shift();
+        if (history.data.length > capacity) history.data.shift();
         history.current = history.data.length - 1;
         pending = undefined;
       },
@@ -677,22 +668,26 @@ function withHistory(current: number) {
   return {host, edit, history, entries};
 }
 
-void test('a rolled-back parent save preserves redo and entries evicted at capacity', async () => {
-  for (const cursor of [0, 1, 2]) {
-    const {edit, history, entries, host} = withHistory(cursor);
-    edit.verifyChild = async () => {
-      await Promise.resolve();
+void test('a rolled-back parent save preserves redo and entries evicted at capacity', () =>
+  check(
+    fc.asyncProperty(fc.nat(32), fc.nat(32), async (cursor, redo) => {
+      const {edit, history, entries, host} = withHistory(
+        cursor,
+        cursor + 1 + redo,
+      );
+      edit.verifyChild = async () => {
+        await Promise.resolve();
+        host.requestPushHistory.run();
+        assert.deepEqual(history.data[history.current], after);
+        throw new Error('Missing child');
+      };
+      await assert.rejects(replaceParent(edit, before, after), /Missing child/);
       host.requestPushHistory.run();
-      assert.deepEqual(history.data[history.current], after);
-      throw new Error('Missing child');
-    };
-    await assert.rejects(replaceParent(edit, before, after), /Missing child/);
-    host.requestPushHistory.run();
-    assert.equal(history.current, cursor);
-    assert.deepEqual(history.data, entries);
-    assert.deepEqual(host.data, before);
-  }
-});
+      assert.equal(history.current, cursor);
+      assert.deepEqual(history.data, entries);
+      assert.deepEqual(host.data, before);
+    }),
+  ));
 
 void test('input while saving gets its own undo step and later history is never overwritten', async () => {
   for (const changed of [false, true]) {

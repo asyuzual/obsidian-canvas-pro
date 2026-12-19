@@ -8,7 +8,10 @@ import {isTextAnchor} from './text-anchor';
 import type {CardTextLayout, TextAnchor, Point} from './text-anchor';
 
 type LegacyBatch = Map<string, ReadonlyMap<string, TextAnchor | null>>;
-type Grid = Map<string, InkStroke[]>;
+interface Grid {
+  cells: Map<string, number[]>;
+  large: number[];
+}
 const CELL = 192;
 const MARGIN = 64;
 type Anchor = string | undefined;
@@ -47,7 +50,7 @@ function pathData(points: readonly Point[]): string {
 
 /** Each surface shares its native parent's pan, zoom, stacking and clipping. */
 class Surface {
-  private grid?: Grid | null;
+  private grid?: Grid;
   protected foreground?: SVGGElement;
   protected readonly overflow = new Map<
     SVGPathElement,
@@ -58,7 +61,12 @@ class Surface {
   readonly group: SVGGElement;
   private readonly paths = new Map<
     string,
-    {el: SVGPathElement; stroke: InkStroke; contours: Point[][]}
+    {
+      el: SVGPathElement;
+      stroke: InkStroke;
+      contours: Point[][];
+      box?: InkBounds;
+    }
   >();
 
   constructor(
@@ -163,6 +171,7 @@ class Surface {
       if (!old) el.dataset.inkId = stroke.id;
       const group = stroke.crossing === true ? this.front() : this.group;
       if (el.parentNode !== group) group.appendChild(el);
+      let box: InkBounds | undefined;
       if (!this.world && stroke.crossing === true) {
         // Let native hit testing find the owner in stacking order, even
         // outside the card. No walk over annotated cards on pointermove.
@@ -174,9 +183,10 @@ class Surface {
           group.appendChild(target);
         }
         if (target.getAttribute('d') !== d) target.setAttribute('d', d);
-        this.overflow.set(el, {target, box: bounds(contours)});
+        box = bounds(contours);
+        this.overflow.set(el, {target, box});
       } else if (this.overflow.size) this.removeTarget(el);
-      this.paths.set(stroke.id, {el, stroke, contours});
+      this.paths.set(stroke.id, {el, stroke, contours, box});
     }
     for (const [id, {el}] of this.paths) {
       if (!ids.has(id)) {
@@ -198,17 +208,19 @@ class Surface {
 
   // Index actual rendered contours, including text reflow. Expand each box
   // once so a sample only visits one cell. Bound memory for extreme paths.
-  private buildGrid(strokes: readonly InkStroke[]): Grid | null {
-    const grid: Grid = new Map();
-    for (const stroke of strokes) {
-      const contours = this.paths.get(stroke.id)?.contours;
-      if (!contours?.length) continue;
+  private buildGrid(strokes: readonly InkStroke[]): Grid {
+    const cells = new Map<string, number[]>();
+    const large: number[] = [];
+    for (let index = 0; index < strokes.length; index++) {
+      const stroke = strokes[index];
+      const path = this.paths.get(stroke.id);
+      if (!path?.contours.length) continue;
       const {
         minX: left,
         maxX: right,
         minY: top,
         maxY: bottom,
-      } = bounds(contours);
+      } = (path.box ??= bounds(path.contours));
       // One extra unit covers floating point rounding on normal canvas coordinates.
       const pad = MARGIN + stroke.width / 2 + 1;
       const x0 = Math.floor((left - pad) / CELL);
@@ -218,42 +230,52 @@ class Surface {
       if (
         ![left, right, top, bottom, pad].every(v => Math.abs(v) < 2 ** 40) ||
         (x1 - x0 + 1) * (y1 - y0 + 1) > 32
-      )
-        return null;
+      ) {
+        large.push(index);
+        continue;
+      }
       for (let x = x0; x <= x1; x++) {
         for (let y = y0; y <= y1; y++) {
           const key = x + ',' + y;
-          const bucket = grid.get(key);
-          if (bucket) bucket.push(stroke);
-          else grid.set(key, [stroke]);
+          const bucket = cells.get(key);
+          if (bucket) bucket.push(index);
+          else cells.set(key, [index]);
         }
       }
     }
-    return grid;
+    return {cells, large};
   }
 
   hit(strokes: readonly InkStroke[], at: Point, tolerance: number) {
-    if (strokes.length >= 32 && Math.abs(tolerance) <= MARGIN) {
-      if (this.grid === undefined) this.grid = this.buildGrid(strokes);
-      if (this.grid) {
-        const key = Math.floor(at[0] / CELL) + ',' + Math.floor(at[1] / CELL);
-        strokes = this.grid.get(key) ?? [];
-      }
-    }
-    // Prefer visible foreground ink, then the newest ordinary stroke.
+    const grid =
+      strokes.length >= 32 && Math.abs(tolerance) <= MARGIN
+        ? (this.grid ??= this.buildGrid(strokes))
+        : undefined;
+    const cell = grid?.cells.get(
+      Math.floor(at[0] / CELL) + ',' + Math.floor(at[1] / CELL),
+    );
+    // Merge both lists newest first, retaining the foreground preference.
+    // At very low zoom the tolerance can exceed our padding. Scan directly.
+    let i = grid ? (cell?.length ?? 0) : strokes.length;
+    let j = grid?.large.length ?? 0;
     let below: InkStroke | undefined;
-    for (let i = strokes.length - 1; i >= 0; i--) {
-      const stroke = strokes[i];
+    while (i || j) {
+      const local = i && cell ? cell[i - 1] : i - 1;
+      const large = j && grid ? grid.large[j - 1] : -1;
+      const stroke = strokes[Math.max(local, large)];
+      if (large > local) j--;
+      else i--;
       const front = stroke.crossing === true;
       if (below && !front) continue;
       const path = this.paths.get(stroke.id);
       if (!path || (front && !this.world && path.el.style.display === 'none'))
         continue;
-      if (
-        path.contours.some(points =>
-          near(points, at, tolerance + stroke.width / 2),
-        )
-      ) {
+      // A cell is much wider than the eraser. Tight bounds avoid reading
+      // every point on nearby strokes. Only repainting replaces a path.
+      const radius = tolerance + stroke.width / 2;
+      const box = path.box;
+      if (box && !withinBounds(box, at, Math.abs(radius) + 1)) continue;
+      if (path.contours.some(points => near(points, at, radius))) {
         if (front || !this.hasCrossing) return stroke;
         below = stroke;
       }
@@ -437,6 +459,15 @@ class CardSurface extends Surface {
   override destroy() {
     this.cleanup.dispose();
   }
+}
+
+function withinBounds(box: InkBounds, [x, y]: Point, pad: number) {
+  return (
+    box.minX - pad <= x &&
+    x <= box.maxX + pad &&
+    box.minY - pad <= y &&
+    y <= box.maxY + pad
+  );
 }
 
 function near(points: Point[], [x, y]: Point, tolerance: number) {
@@ -732,6 +763,19 @@ export class InkLayer {
         return true;
     }
     return false;
+  }
+
+  // Removal exposes the next stroke before pointerup. Ignore repeated
+  // samples and pen jitter until the pointer moves two screen pixels.
+  startEraser() {
+    let lastX = NaN;
+    let lastY = NaN;
+    return (x: number, y: number) => {
+      if (Math.hypot(x - lastX, y - lastY) < 2) return;
+      lastX = x;
+      lastY = y;
+      return this.hit(x, y);
+    };
   }
 
   hit(x: number, y: number, tolerancePx = 7): InkStroke | undefined {

@@ -115,12 +115,42 @@ void test('placement stays in the current pane and clear of visible controls', (
             const l = 41 + free.left;
             const t = 19 + free.top;
             assert.ok(
-              l + bar.width <= r.left ||
-                l >= r.right ||
-                t + bar.height <= r.top ||
-                t >= r.bottom,
+              l + bar.width + 8 <= r.left ||
+                l >= r.right + 8 ||
+                t + bar.height + 8 <= r.top ||
+                t >= r.bottom + 8,
             );
           }
+      },
+    ),
+  ));
+
+void test('clipping a zoomed selection ignores off-frame rows and keeps visible fragments', () =>
+  check(
+    fc.property(
+      fc.integer({min: 1, max: 24}),
+      fc.integer({min: 1, max: 24}),
+      fc.array(fc.integer({min: 0, max: 23})),
+      (scaleX, scaleY, indices) => {
+        const sx = scaleX / 8;
+        const sy = scaleY / 8;
+        const frame = rect(20, 40, 100 * sx, 240 * sy);
+        const pane = rect(20 + 20 * sx, 40 + 30 * sy, 100 * sx, 240 * sy);
+        const visible = indices.filter(i => i >= 3);
+        const rows = indices.map(i => rect(0, i * 10, 130, 10));
+        rows.push(rect(0, 240, 130, 10), rect(-100, 0, 100, 240));
+        const actual = visibleSelection(rows, frame, pane, sx, sy);
+        assert.deepEqual(
+          actual,
+          visible.length
+            ? {
+                left: pane.left,
+                right: frame.right,
+                top: 40 + Math.min(...visible) * 10 * sy,
+                bottom: 40 + (Math.max(...visible) + 1) * 10 * sy,
+              }
+            : undefined,
+        );
       },
     ),
   ));

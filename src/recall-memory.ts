@@ -51,6 +51,7 @@ function valid(value: unknown): value is Progress {
   return (
     natural(last_review) &&
     natural(due) &&
+    Number.isFinite(new Date(due).getTime()) &&
     due > last_review &&
     due - last_review <= MAX_INTERVAL_MS &&
     typeof stability === 'number' &&

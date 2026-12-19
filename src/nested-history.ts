@@ -99,9 +99,10 @@ export class NestedHistory {
     if (!ancestor && file === source) return;
     this.sync(source);
     const index = ancestor ? this.parents.indexOf(ancestor) : -1;
-    if (ancestor && index < 0) return;
-    if (view.app.vault.getAbstractFileByPath(file.path) !== file)
-      throw new Error('Canvas unavailable');
+    if (ancestor && (index < 0 || ancestor.file !== file)) return;
+    const available = () =>
+      view.app.vault.getAbstractFileByPath(file.path) === file;
+    if (!available()) throw new Error('Canvas unavailable');
 
     const origin = {file: source, viewport: capture(view)};
     this.opening = true;
@@ -114,7 +115,7 @@ export class NestedHistory {
         });
       // file-open can fire synchronously and the view itself may be replaced.
       // Only commit the route if the destination is still the requested file.
-      if (canvasFile(leaf.view) !== file) return;
+      if (canvasFile(leaf.view) !== file || !available()) return;
       this.current = file;
       this.forward.length = 0;
       if (ancestor) this.parents.length = index;

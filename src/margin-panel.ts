@@ -3,8 +3,14 @@ import {label} from './language';
 import {attempt} from './lifecycle';
 import {installMarginMarkers} from './margin-markers';
 import type {MarginAnchor} from './margin-anchor';
-import {marginLive, type MarginDraft} from './margin-live';
-import {getMarginNotes, marginWriter, type MarginNote} from './margin-notes';
+import {marginLive, watchComposition, type MarginDraft} from './margin-live';
+import {
+  getMarginNotes,
+  marginWriter,
+  sameComment,
+  watchMarginPane,
+  type MarginNote,
+} from './margin-notes';
 import {commentRail, type CommentFilter} from './comment-rail';
 import {watchHighlightJoins} from './highlight-joins';
 import {onCanvasImport} from './canvas-import';
@@ -52,6 +58,7 @@ export function installMarginPanel(board: TextBoard, app?: App) {
   const annotated = new Set<string>();
   const markers = installMarginMarkers(board, pick);
   let rail: ReturnType<typeof commentRail> | undefined;
+  let listFilter: CommentFilter | undefined;
   let file: unknown;
   let revealFrame = 0;
   let active:
@@ -73,6 +80,7 @@ export function installMarginPanel(board: TextBoard, app?: App) {
     if (active && !active.close(force)) return false;
     rail?.destroy();
     rail = undefined;
+    listFilter = undefined;
     return true;
   }
   function mark(id: string, stored: unknown) {
@@ -83,6 +91,7 @@ export function installMarginPanel(board: TextBoard, app?: App) {
   function list(filter?: CommentFilter) {
     if (active && !active.close()) return;
     const view = sidebar();
+    listFilter = filter;
     if (!filter) {
       for (const id of annotated)
         if (!board.nodes.has(id)) annotated.delete(id);
@@ -146,6 +155,7 @@ export function installMarginPanel(board: TextBoard, app?: App) {
     if (active && !active.close()) return;
     const wasClosed = !rail;
     const view = sidebar();
+    listFilter = undefined;
     view.detail(() => list());
     const locked = board.readonly;
     const writer = marginWriter(
@@ -166,7 +176,8 @@ export function installMarginPanel(board: TextBoard, app?: App) {
     origin.addEventListener('click', () => reveal(source, note.id));
 
     let timer = 0;
-    let composing = false;
+    const cancelSave = () => win.clearTimeout(timer);
+    const composing = watchComposition(panel, cancelSave, changed);
     const previousFocus = doc.activeElement;
     const input = openDraft(app, panel, source, note.text, locked, changed);
     // Obsidian focuses a newly mounted Live Preview editor. Background
@@ -215,20 +226,31 @@ export function installMarginPanel(board: TextBoard, app?: App) {
     });
     warning.hidden = true;
     const failure = label(
-      '评论未保存。画布可能已锁定或评论已变更，请先复制草稿。',
-      'Could not save. The canvas may be locked or the comment has changed. Copy your draft first.',
+      '评论未保存。请检查画布锁定状态或其他窗格的编辑，关闭前请复制草稿。',
+      'Could not save. Check for a locked canvas or edits in another pane. Copy your draft before closing.',
     );
     warning.createSpan({text: failure});
-    warning
-      .createEl('button', {text: label('放弃更改', 'Discard changes')})
-      .addEventListener('click', finish);
+    const discard = warning.createEl('button', {
+      text: label('放弃更改', 'Discard changes'),
+      attr: {type: 'button'},
+    });
+    // On macOS a button click can blur the editor with no relatedTarget.
+    // Keep the pointer action from committing the draft before click.
+    discard.addEventListener('pointerdown', e => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      cancelSave();
+    });
+    discard.addEventListener('focus', cancelSave);
+    discard.addEventListener('click', finish);
 
     function failed() {
       warning.hidden = false;
       return false;
     }
     function save() {
-      win.clearTimeout(timer);
+      cancelSave();
+      if (composing()) return false;
       const text = attempt('read margin draft', () => input.read());
       if (typeof text !== 'string' || !writer.save(text)) return failed();
       warning.hidden = true;
@@ -236,7 +258,13 @@ export function installMarginPanel(board: TextBoard, app?: App) {
       return true;
     }
     function changed() {
-      if (signal.aborted || composing || locked) return;
+      if (
+        signal.aborted ||
+        composing() ||
+        locked ||
+        doc.activeElement === discard
+      )
+        return;
       win.clearTimeout(timer);
       timer = win.setTimeout(save, 500);
     }
@@ -274,34 +302,20 @@ export function installMarginPanel(board: TextBoard, app?: App) {
       if (dismiss()) host.focus({preventScroll: true});
     };
     panel.addEventListener('input', changed, true);
-    panel.addEventListener(
-      'compositionstart',
-      () => {
-        composing = true;
-        win.clearTimeout(timer);
-        panel.classList.add('canvas-lod-composing');
-      },
-      true,
-    );
-    const resume = () => {
-      composing = false;
-      panel.classList.remove('canvas-lod-composing');
-      changed();
-    };
-    panel.addEventListener('compositionend', resume, true);
     panel.addEventListener('focusin', () =>
       host.classList.add('canvas-lod-comment-editing'),
     );
-    panel.addEventListener('focusout', () => {
+    panel.addEventListener('focusout', e => {
+      if (signal.aborted || panel.contains(e.relatedTarget as Node | null))
+        return;
       host.classList.remove('canvas-lod-comment-editing');
-      if (signal.aborted) return;
-      resume();
+      if (e.target === discard) return;
       save();
     });
     win.addEventListener(
       'blur',
       () => {
-        if (!composing) save();
+        if (doc.activeElement !== discard) save();
       },
       {signal},
     );
@@ -312,7 +326,7 @@ export function installMarginPanel(board: TextBoard, app?: App) {
       let active = false;
       scope.register(['Mod'], 'Enter', e => {
         if (!panel.contains(e.target as Node)) return;
-        if (!e.isComposing && !composing) accept();
+        if (!e.isComposing && !composing()) accept();
         return false;
       });
       const pop = () => {
@@ -347,7 +361,7 @@ export function installMarginPanel(board: TextBoard, app?: App) {
     panel.addEventListener(
       'keydown',
       e => {
-        if (composing || e.isComposing || e.defaultPrevented) return;
+        if (composing() || e.isComposing || e.defaultPrevented) return;
         const escape = e.key === 'Escape';
         if (!escape && !(e.key === 'Enter' && (e.metaKey || e.ctrlKey))) return;
         if (
@@ -374,13 +388,12 @@ export function installMarginPanel(board: TextBoard, app?: App) {
         if (
           current === source &&
           board.readonly === locked &&
-          (!latest ||
-            (latest.text === stored?.text && latest.quote === stored.quote))
+          (!latest || sameComment(stored, latest))
         )
           return;
         // A local undo, lock or external edit can change the note under
         // this editor. Never replace an unsaved draft on that path.
-        if (composing || !save()) return;
+        if (!save()) return;
         const focused = panel.contains(doc.activeElement);
         const next = writer.latest !== latest ? writer.latest : stored;
         dispose();
@@ -437,6 +450,12 @@ export function installMarginPanel(board: TextBoard, app?: App) {
     sync();
   });
   mode.observe(host, {attributes: true, attributeFilter: ['class']});
+  const stopSync = watchMarginPane(board, (id, notes) => {
+    mark(id, notes);
+    // Keep an open draft and its original baseline intact. It must still
+    // pass the optimistic check if the same comment was edited elsewhere.
+    if (rail && !active && file === board.view?.file) list(listFilter);
+  });
   return {
     mark,
     sync,
@@ -450,10 +469,14 @@ export function installMarginPanel(board: TextBoard, app?: App) {
       open(source, note, true);
     },
     destroy() {
-      mode.disconnect();
-      imports();
-      dismiss(true);
-      markers.destroy();
+      try {
+        mode.disconnect();
+        imports();
+        dismiss(true);
+      } finally {
+        stopSync();
+        markers.destroy();
+      }
     },
   };
 }

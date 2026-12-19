@@ -1,3 +1,4 @@
+import type {EditorView} from '@codemirror/view';
 import type {App, Editor} from 'obsidian';
 import {Notice} from 'obsidian';
 import {iconButton} from './tool-button';
@@ -6,7 +7,7 @@ import {label} from './language';
 import {attempt} from './lifecycle';
 import {installMarginPanel} from './margin-panel';
 import {marginAnchor} from './margin-anchor';
-import {editorHighlight} from './highlight';
+import {editorHighlight, highlightCell} from './highlight';
 import {selectionPosition, visibleSelection} from './selection-position';
 
 export interface Source {
@@ -104,7 +105,14 @@ export function installTextTools(canvas: unknown, app?: App) {
   });
   type Action = 'highlight' | 'excerpt' | 'comment';
   let current:
-    {source: Source; editor: Editor; text: string; file: unknown} | undefined;
+    | {
+        source: Source;
+        editor: Editor;
+        text: string;
+        file: unknown;
+        cell?: HTMLElement;
+      }
+    | undefined;
 
   function hide() {
     current = undefined;
@@ -113,7 +121,7 @@ export function installTextTools(canvas: unknown, app?: App) {
   }
   function apply(action: Action) {
     if (!current) return;
-    const {source, editor, text, file} = current;
+    const {source, editor, text, file, cell} = current;
     hide();
     if (
       board.readonly ||
@@ -128,6 +136,28 @@ export function installTextTools(canvas: unknown, app?: App) {
     )
       return;
     if (action === 'highlight') {
+      if (cell) {
+        const outer = source.child.editor.cm as EditorView | undefined;
+        const host = outer?.constructor as typeof EditorView | undefined;
+        const inner =
+          cell.isConnected &&
+          outer?.dom.contains(cell) &&
+          host?.findFromDOM?.(cell);
+        if (
+          inner &&
+          inner !== outer &&
+          inner.contentDOM === cell &&
+          highlightCell(inner, text)
+        )
+          return;
+        new Notice(
+          label(
+            '请选择同一单元格中的普通文字或完整高亮。',
+            'Select plain text or a complete highlight in one cell.',
+          ),
+        );
+        return;
+      }
       const first = editor.getCursor('from');
       const last = editor.getCursor('to');
       const change = editorHighlight(editor, first, last, text);
@@ -238,7 +268,7 @@ export function installTextTools(canvas: unknown, app?: App) {
         return hide();
       const range = sel.getRangeAt(0);
       const content =
-        range.startContainer.parentElement?.closest('.cm-content');
+        range.startContainer.parentElement?.closest<HTMLElement>('.cm-content');
       if (
         !content?.contains(range.endContainer) ||
         content.closest('.internal-embed')
@@ -257,7 +287,10 @@ export function installTextTools(canvas: unknown, app?: App) {
         return hide();
       const text = editor.getSelection();
       if (!text.trim() || !position(host, bar, frame, range)) return hide();
-      current = {source, editor, text, file: board.view?.file};
+      const cell = content.closest('table.table-editor .table-cell-wrapper')
+        ? content
+        : undefined;
+      current = {source, editor, text, file: board.view?.file, cell};
     }
     const queue = () => {
       if (!scheduled && !signal.aborted)

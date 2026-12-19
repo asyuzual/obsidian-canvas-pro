@@ -103,33 +103,44 @@ void test('each side keeps its own endpoint path, and moving a text card twice k
 void test('partitioning keeps every edge exactly once, including loops and parallel directed links', () => {
   const ids = fixture().nodes.map(n => n.id);
   const endpoint = fc.constantFrom(...ids);
+  const route = fc.array(endpoint);
   check(
     fc.property(
       fc.subarray(ids, {minLength: 1}),
-      fc.array(fc.tuple(endpoint, endpoint, fc.string())),
+      fc.array(
+        fc.record({
+          fromNode: endpoint,
+          toNode: endpoint,
+          label: fc.string(),
+          canvasLodFromNodes: route,
+          canvasLodToNodes: route,
+        }),
+      ),
       (picked, links) => {
         const source = fixture();
         const selected = new Set(picked);
-        source.edges = links.map(([fromNode, toNode, label], i) => ({
+        const expected = links.map((link, i) => ({
           id: 'e' + i,
-          fromNode,
-          toNode,
-          label,
-          fromEnd: 'arrow',
-          toEnd: 'none',
+          ...link,
+          fromEnd: 'arrow' as const,
+          toEnd: 'none' as const,
           custom: {i},
         }));
+        source.edges = structuredClone(expected);
         const {parent, child, crossing} = extractPlan(
           source,
           selected,
           entry,
           path,
         );
-        const inside = source.edges.filter(
+        assert.deepEqual(source.edges, expected);
+        const inside = expected.filter(
           e => selected.has(e.fromNode) && selected.has(e.toNode),
         );
         assert.deepEqual(child.edges, inside);
-        const outside = source.edges.filter(e => !inside.includes(e));
+        const outside = expected.filter(
+          e => !selected.has(e.fromNode) || !selected.has(e.toNode),
+        );
         const rewired = outside.filter(
           e => selected.has(e.fromNode) || selected.has(e.toNode),
         );
@@ -141,10 +152,14 @@ void test('partitioning keeps every edge exactly once, including loops and paral
               return {
                 ...e,
                 fromNode: entry.id,
-                canvasLodFromNodes: [e.fromNode],
+                canvasLodFromNodes: [e.fromNode, ...e.canvasLodFromNodes],
               };
             if (selected.has(e.toNode))
-              return {...e, toNode: entry.id, canvasLodToNodes: [e.toNode]};
+              return {
+                ...e,
+                toNode: entry.id,
+                canvasLodToNodes: [e.toNode, ...e.canvasLodToNodes],
+              };
             return e;
           }),
         );

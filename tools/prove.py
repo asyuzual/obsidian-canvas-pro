@@ -124,3 +124,149 @@ n, width = z.Ints("n width")
 prove("UTF-8 recovery filename is below 255 bytes",
       [0 <= n, n <= 40, 1 <= width, width <= 4],
       n * width + len(" - recovery ") + 36 + len(".excalidraw") < 255)
+
+# The spatial filter tests both axes independently. A segment's closest
+# point lies inside the contour box, as proved above. No grid is required.
+radius = z.Real("radius")
+prove("tight eraser bounds cannot reject a hit",
+      [radius >= 0, lo <= p, p <= hi, (p - q) ** 2 <= radius ** 2],
+      z.And(lo - radius - 1 <= q, q <= hi + radius + 1))
+
+# A model of two panes sharing an ID but holding different revisions.
+source_id, peer_id, source_width, peer_width = z.Ints(
+    "source_id peer_id source_width peer_width")
+same_id = source_id == peer_id
+geometry, anchor, crossing = z.Bools("geometry anchor crossing")
+same_version = z.And(geometry, anchor, crossing, source_width == peer_width)
+remove = z.And(same_id, same_version)
+counterexample("ID alone permits erasing another revision",
+               same_id, source_width > 0, peer_width > source_width)
+prove("a mismatched stroke survives the erase step", [z.Not(same_version)],
+      z.If(remove, z.IntVal(-1), peer_id) == peer_id)
+
+# Review by captured IDs. For an arbitrary live element, owner is its
+# unique current ID. The two lookup orders should give the same answer.
+owner, cached = z.Ints("owner cached")
+selected = z.Array("selected", z.IntSort(), z.BoolSort())
+elements = z.Array("elements", z.IntSort(), z.IntSort())
+live = z.Select(elements, owner)
+reuse = z.Select(elements, cached) == live
+chosen = z.If(reuse, cached, owner)
+prove("scoped owner repair equals fresh selection filtering",
+      [z.Implies(reuse, cached == owner)],
+      z.Select(selected, chosen) == z.Select(selected, owner))
+counterexample("a mounted element need not retain its previous owner",
+               z.Not(reuse), z.Select(selected, owner), z.Not(z.Select(selected, cached)))
+
+# PreviewFiles checks the revision again after each callback. A positive
+# number of content invalidations during a read or render supersedes it.
+revision, updates, indexed, total = z.Ints("revision updates indexed total")
+prove("a superseded preview cannot deliver to the next subscriber",
+      [updates > 0], revision + updates != revision)
+section = z.Bool("section")
+prove("unsubscribe preserves the indexed-subscriber count",
+      [total > 0, 0 <= indexed, indexed <= total,
+       z.If(section, indexed > 0, indexed < total)],
+      z.And(0 <= indexed - z.If(section, 1, 0),
+            indexed - z.If(section, 1, 0) <= total - 1))
+
+# Treat a node, its side, and its nested path as one physical endpoint.
+# For an imported backwards arrow the first reversal also normalizes it.
+forward, backwards = z.Bools("forward backwards")
+start_id, end_id = z.Ints("start_id end_id")
+first_ids = (z.If(forward, end_id, start_id), z.If(forward, start_id, end_id))
+original_tail = z.If(backwards, end_id, start_id)
+original_tip = z.If(backwards, start_id, end_id)
+prove("one reversal swaps logical endpoints in either encoding",
+      [z.Xor(forward, backwards)],
+      z.And(first_ids[0] == original_tip, first_ids[1] == original_tail))
+prove("two reversals restore a canonical edge", [forward],
+      z.And(first_ids[1] == start_id, first_ids[0] == end_id))
+counterexample("canonicalization does not preserve backwards serialization",
+               z.Not(forward), start_id != end_id, first_ids[1] != start_id)
+
+# Table toggles start at (row=true, column=false). Omission of the default
+# setting is lossless. Even toggle counts cancel independently on each axis.
+rows, cols = z.Ints("rows cols")
+row, col = rows % 2 == 0, cols % 2 == 1
+stored = z.Or(z.Not(row), col)
+prove("sparse header serialization preserves both axes", [],
+      z.And(z.If(stored, row, True) == row, z.If(stored, col, False) == col))
+prove("header parity induction step", [rows >= 0, cols >= 0],
+      z.And(((rows + 1) % 2 == 0) == z.Not(row),
+            ((cols + 1) % 2 == 1) == z.Not(col)))
+saved_line, other_line = z.Ints("saved_line other_line")
+busy = z.Array("busy", z.IntSort(), z.BoolSort())
+prove("restoring a distinct header cannot change another line's occupancy",
+      [saved_line != other_line],
+      z.Select(z.Store(busy, saved_line, True), other_line) ==
+      z.Select(busy, other_line))
+
+# Clamp in one dimension, applied independently to horizontal and vertical
+# placement. Fitting the menu is a real precondition on small panes.
+pane, size, preferred = z.Reals("pane size preferred")
+room = pane - size
+inset = maximum(0, minimum(6, room / 2))
+placed = maximum(inset, minimum(preferred, room - inset))
+prove("a fitting toolbar remains in its viewport", [0 < size, size <= pane],
+      z.And(placed >= 0, placed + size <= pane))
+counterexample("an oversized toolbar cannot fit",
+               pane > 0, size > pane, placed + size > pane)
+
+# A blank row after the first retains the full native line height. Model
+# consecutive Returns after the initial Markdown line has finished wrapping.
+font, gap, line = z.Reals("font gap line")
+blanks = z.Int("blanks")
+spacing = maximum(font * 7 / 10, gap)
+
+
+def advance(k):
+    return spacing + (k - 1) * line
+
+
+prove("a zero-gap theme still leaves an editable first row",
+      [font > 0], spacing > 0)
+prove("every additional blank advances by one line",
+      [blanks >= 1, line > 0], advance(blanks + 1) - advance(blanks) == line)
+
+# A focus change is independent of the IME. Composition start cancels an
+# existing timer. Focusout and blur cannot commit an intermediate candidate.
+composing, blur, confirmed, pending_timer = z.Bools(
+    "composing blur confirmed pending_timer")
+active = z.And(composing, z.Not(confirmed))
+legacy_flush = z.And(blur, z.Not(z.And(active, z.Not(blur))))
+flush = z.And(z.Or(blur, pending_timer), z.Not(active))
+counterexample("treating blur as confirmation stores an uncommitted candidate",
+               composing, z.Not(confirmed), legacy_flush)
+prove("a save during composition requires confirmation",
+      [composing, flush], confirmed)
+
+# Optimistic comment updates compare the displayed quote and context.
+# Two comments can have the same ID, quote and body after a restore.
+live_anchor, draft_anchor = z.Ints("live_anchor draft_anchor")
+same_fields, locked = z.Bools("same_fields locked")
+old_write = z.And(same_fields, z.Not(locked))
+new_write = z.And(old_write, live_anchor == draft_anchor)
+counterexample("an unchanged quote can move to a different passage",
+               old_write, live_anchor != draft_anchor)
+committed = z.If(new_write, value, prior)
+prove("a changed comment anchor preserves the current body",
+      [live_anchor != draft_anchor], committed == prior)
+
+# A discarded generation must not advance a load, even when its path is
+# unchanged. Model a host replacement between starting and finishing I/O.
+file_before, file_after = z.Ints("file_before file_after")
+same_path, opened = z.Bools("same_path opened")
+counterexample("equal paths do not imply identical files",
+               opened, same_path, file_before != file_after)
+depth = z.Int("depth")
+next_depth = z.If(z.And(opened, file_before == file_after), depth + 1, depth)
+prove("opening a replaced file cannot push an ancestor",
+      [file_before != file_after], next_depth == depth)
+
+# Real addition above does not imply strict progress in binary64. At 2^60
+# the next greater representable value is already 256 units away.
+large = z.FP("large", z.Float64())
+counterexample("positive width can collapse at large canvas coordinates",
+               large == z.FPVal(2 ** 60, z.Float64()),
+               z.fpEQ(large, z.fpAdd(z.RNE(), large, z.FPVal(40, z.Float64()))))

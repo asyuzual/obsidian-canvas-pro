@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
+import fc from 'fast-check';
+import {check} from './property';
 import {clearHighlightJoins, syncHighlightJoins} from './highlight-joins';
 
 function part(kind = 'highlight', nextSibling: unknown = null) {
@@ -42,9 +44,23 @@ void test('visible delimiters and hidden formatting widgets join only one contin
   assert.deepEqual(joined(), [true, true, false]);
   // A plain-text separator must not be skipped as it would be with
   // nextElementSibling. Recycled spans must lose their old join as well.
-  first.nextSibling = part('text', bold);
-  syncHighlightJoins(row);
-  assert.deepEqual(joined(), [false, true, false]);
+  check(
+    fc.property(
+      fc.array(fc.constantFrom('text', 'plain', 'buffer', 'widget'), {
+        maxLength: 12,
+      }),
+      kinds => {
+        first.nextSibling = kinds.reduceRight(
+          (next, kind) => part(kind, next),
+          bold,
+        );
+        syncHighlightJoins(row);
+        const continuous =
+          !kinds.length || kinds.join(' ') === 'buffer widget buffer';
+        assert.deepEqual(joined(), [continuous, true, false]);
+      },
+    ),
+  );
   bold.kind = 'plain';
   syncHighlightJoins(row);
   assert.deepEqual(joined(), [false, false, false]);
