@@ -1,5 +1,5 @@
 import {label, setReleaseLanguage} from './language';
-import {Menu, Notice, Plugin, apiVersion, getLanguage} from 'obsidian';
+import {Menu, Modal, Notice, Plugin, apiVersion, getLanguage} from 'obsidian';
 import type {Command, View} from 'obsidian';
 import {updateCardTables} from './card-tables';
 import {cardCaret, refreshOpenCardEditors} from './card-caret';
@@ -292,9 +292,9 @@ export default class CanvasLodPlugin extends Plugin {
       this.addCommand({
         id: 'probe-canvas',
         name: label(
-          '检查当前画布（复制报告到剪贴板）',
-          'Probe the open canvas (copies a report to the clipboard)',
-          'Probe the open canvas (copies a report to the clipboard)',
+          '检查当前画布',
+          'Probe the open canvas',
+          'Probe the open canvas',
         ),
         callback: () => this.probe(),
       }),
@@ -375,8 +375,7 @@ export default class CanvasLodPlugin extends Plugin {
     }
   }
 
-  /** Copies a readable report about the open canvas to the clipboard. */
-  private async probe() {
+  private probe() {
     const view = this.currentView();
     if (!view) {
       new Notice(
@@ -386,11 +385,34 @@ export default class CanvasLodPlugin extends Plugin {
       return;
     }
     const text = formatProbe(collectProbe(view, this.sessions.get(view)));
-    try {
-      await navigator.clipboard.writeText(text);
-    } catch (error) {
-      console.warn('[canvas-lod] Clipboard unavailable', error);
+    const modal = new Modal(this.app);
+    modal.setTitle(label('画布检查报告', 'Canvas diagnostics'));
+    const report = modal.contentEl.createDiv({
+      cls: 'canvas-lod-probe-report',
+      text,
+    });
+    const controls = modal.contentEl.createDiv({cls: 'modal-button-container'});
+    const copy = controls.createEl('button', {
+      cls: 'mod-cta',
+      text: label('复制报告', 'Copy report'),
+    });
+    copy.addEventListener('click', () => {
+      void copyReport();
+    });
+    async function copyReport() {
+      try {
+        await report.win.navigator.clipboard.writeText(text);
+        modal.close();
+        new Notice(label('报告已复制', 'Report copied'));
+      } catch {
+        new Notice(
+          label(
+            '无法访问剪贴板，请手动复制报告。',
+            'Select the report and copy it manually.',
+          ),
+        );
+      }
     }
-    new Notice(text, 8000);
+    modal.open();
   }
 }

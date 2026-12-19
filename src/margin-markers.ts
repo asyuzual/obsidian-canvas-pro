@@ -65,7 +65,7 @@ function mount(
     const notes = getMarginNotes(source);
     if (selected && !notes.some(n => n.id === selected.id))
       notes.push(selected);
-    const fragment = doc.createDocumentFragment();
+    const fragment = doc.adoptNode(createFragment());
     targets.clear();
     missing = [];
     for (const note of notes) {

@@ -27,6 +27,7 @@ Split large boards into child canvases. Pin important cards to the parent and na
 <summary>How to use Nested Canvas</summary>
 
 - **Create child canvas** or **Link existing canvas** from the bottom toolbar or command palette.
+- The picker starts with recent canvases and others in the same folder. Type a name or path to search the vault, or enter `/` to list all canvases.
 - Click the child title or arrow to open it in the current tab, even while pinned notes are loading.
 - Select cards and click the pin beside Zen to show or hide them in the parent preview. The corner pin toggles individual cards.
 - Use the breadcrumb or back arrow to return to your previous position and zoom.
@@ -196,6 +197,8 @@ Try the [Japanese and French sample boards](docs/examples/languages/README.md) i
 
 Review scheduling runs locally. Canvas files store ink, comments, table header settings, and nested canvas metadata. Excalidraw is optional. The interface supports English and Chinese.
 
+When you link or relink a child canvas, typing in the picker lists vault files once per dialog to find `.canvas` paths. The search does not read file contents. Canvas Pro writes to the clipboard only when you choose to copy cards or a diagnostic report. It does not read your clipboard. Obsidian handles paste.
+
 <details>
 <summary>Technical notes and troubleshooting</summary>
 
@@ -203,7 +206,7 @@ Canvas Pro checks each feature independently. If proportional zoom cannot start,
 
 If Live Preview is unavailable, comments remain editable as plain Markdown. Ambiguous or very large code blocks may stay uncolored.
 
-If something stops working, run **Probe the open canvas** to copy a report with zoom, visible card counts, and feature availability.
+If something stops working, run **Probe the open canvas** to review zoom, visible card counts, and feature availability. Choose **Copy report** to copy the details.
 
 </details>
 

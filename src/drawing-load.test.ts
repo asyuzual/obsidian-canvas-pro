@@ -1,10 +1,26 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import type {TFile} from 'obsidian';
-import {checkDrawingAPI, DrawingLoad, drawingTarget} from './drawing-load';
+import {
+  checkDrawingAPI,
+  drawingFileName,
+  DrawingLoad,
+  drawingTarget,
+} from './drawing-load';
 import {Cleanup} from './lifecycle';
 import fc from 'fast-check';
 import {check} from './property';
+
+void test('drawing names preserve local calendar days and zero-padded time', () => {
+  assert.equal(
+    drawingFileName(new Date(2024, 1, 29, 0, 5, 6)),
+    '手绘 2024-02-29 00.05.06.excalidraw.md',
+  );
+  assert.equal(
+    drawingFileName(new Date(2025, 11, 31, 23, 59, 59)),
+    '手绘 2025-12-31 23.59.59.excalidraw.md',
+  );
+});
 
 void test('a stalled host gets only the time remaining after creation', async t => {
   t.mock.timers.enable({apis: ['Date', 'setTimeout']});

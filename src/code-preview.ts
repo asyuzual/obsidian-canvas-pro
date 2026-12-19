@@ -22,8 +22,7 @@ function paint(code: HTMLElement) {
   if (lang === 'text') return;
   const tokens = tokenizeCode(source, lang);
   if (!tokens.length) return;
-  const doc = code.ownerDocument;
-  const body = doc.createDocumentFragment();
+  const body = code.ownerDocument.adoptNode(createFragment());
   let at = 0;
   for (const token of tokens) {
     if (at < token.from) body.append(text.slice(at, token.from));

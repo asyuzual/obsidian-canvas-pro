@@ -48,6 +48,8 @@ function count(n: number, noun: string) {
 }
 
 class ChooseCanvas extends FuzzySuggestModal<TFile> {
+  private allCanvases?: TFile[];
+
   constructor(
     app: App,
     private source: TFile,
@@ -55,14 +57,44 @@ class ChooseCanvas extends FuzzySuggestModal<TFile> {
   ) {
     super(app);
     this.setPlaceholder(
-      label('搜索画布名称或路径', 'Search canvas name or path'),
+      label(
+        '输入名称或路径搜索全部画布',
+        'Type to search all canvases by name or path',
+      ),
     );
+    this.emptyStateText = label('没有匹配的画布', 'No matching canvases');
+    this.setInstructions([
+      {command: '/', purpose: label('列出全部画布', 'Show all canvases')},
+    ]);
   }
+
+  // A new modal owns one search. Opening it needs only nearby files.
+  getSuggestions(query: string) {
+    const search = query.trim();
+    if (search)
+      this.allCanvases ??= this.app.vault
+        .getFiles()
+        .filter(file => this.accepts(file));
+    return super.getSuggestions(search === '/' ? '' : query);
+  }
+
+  private accepts(file: TFile) {
+    return file.extension === 'canvas' && file.path !== this.source.path;
+  }
+
   getItems() {
-    return this.app.vault
-      .getFiles()
-      .filter(file => file.extension === 'canvas' && file !== this.source);
+    if (this.allCanvases) return this.allCanvases;
+    const nearby = new Set<TFile>();
+    for (const path of this.app.workspace.getLastOpenFiles()) {
+      if (!path.endsWith('.canvas')) continue;
+      const file = this.app.vault.getFileByPath(path);
+      if (file && this.accepts(file)) nearby.add(file);
+    }
+    for (const file of this.source.parent?.children ?? [])
+      if (file instanceof TFile && this.accepts(file)) nearby.add(file);
+    return [...nearby];
   }
+
   getItemText(file: TFile) {
     return file.path;
   }
@@ -355,6 +387,8 @@ class NestedCanvas {
       this.execute(() => {
         if (
           !this.ready(parent) ||
+          file.extension !== 'canvas' ||
+          file.path === parent.path ||
           app.vault.getAbstractFileByPath(file.path) !== file
         )
           throw new Error('File changed');

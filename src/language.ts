@@ -1,4 +1,11 @@
-export {name as pluginName} from '../manifest.json';
+import {name} from '../manifest.json';
+
+// A recovery drawing must have a string source even with an invalid manifest.
+const manifestName: unknown = name;
+export const pluginName =
+  typeof manifestName === 'string' && manifestName.trim()
+    ? manifestName
+    : 'Canvas Pro';
 
 let language: 'personal' | 'zh' | 'en' = 'personal';
 

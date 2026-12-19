@@ -3,6 +3,20 @@ import type {DrawingView} from './drawing-save';
 import {label} from './language';
 import type {Cleanup} from './lifecycle';
 
+/** Keep local time and the original filename format in every locale. */
+export function drawingFileName(date: Date) {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const day = [
+    date.getFullYear(),
+    pad(date.getMonth() + 1),
+    pad(date.getDate()),
+  ].join('-');
+  const time = [date.getHours(), date.getMinutes(), date.getSeconds()]
+    .map(pad)
+    .join('.');
+  return label('手绘 ', 'Drawing ') + day + ' ' + time + '.excalidraw.md';
+}
+
 export function notReady() {
   return new Error(
     label(

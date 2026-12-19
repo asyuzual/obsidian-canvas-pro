@@ -1,10 +1,15 @@
 import {toolButton} from './tool-button';
 import {label, pluginName} from './language';
-import {Notice, TFile, moment, parseLinktext} from 'obsidian';
+import {Notice, TFile, parseLinktext} from 'obsidian';
 import type {App, FileView} from 'obsidian';
 import {mountDrawingEditor, supportsDrawingEditor} from './drawing-editor';
 import {attempt, Cleanup} from './lifecycle';
-import {DrawingLoad, drawingTarget, notReady} from './drawing-load';
+import {
+  drawingFileName,
+  DrawingLoad,
+  drawingTarget,
+  notReady,
+} from './drawing-load';
 
 interface DrawingNode {
   id: string;
@@ -259,18 +264,12 @@ export class CanvasDrawings {
         const before = note ? await loading.wait(vault.read(note)) : undefined;
         checkTarget();
         const drawing = await loading.wait(
-          plugin
-            .createDrawing(
-              label('手绘 ', 'Drawing ') +
-                moment().format('YYYY-MM-DD HH.mm.ss') +
-                '.excalidraw.md',
-            )
-            .then(result => {
-              created = result;
-              // Excalidraw can still create the file after a timeout or unload.
-              if (loading.cancelled) showError(notReady(), result);
-              return result;
-            }),
+          plugin.createDrawing(drawingFileName(new Date())).then(result => {
+            created = result;
+            // Excalidraw can still create the file after a timeout or unload.
+            if (loading.cancelled) showError(notReady(), result);
+            return result;
+          }),
         );
         file = drawing;
         checkTarget();

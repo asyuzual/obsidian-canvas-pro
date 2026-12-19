@@ -1,6 +1,9 @@
-module.exports = [
-  {ignores: require('./eslint.ignores.js')},
-  ...require('gts'),
+import gts from 'gts';
+import ignores from './eslint.ignores.js';
+
+export default [
+  {ignores},
+  ...gts,
   {
     files: ['src/**/*.ts', 'tools/*.mjs', 'esbuild.config.mjs'],
     rules: {
@@ -11,7 +14,10 @@ module.exports = [
   },
   {
     files: ['src/**/*.ts'],
-    rules: {'@typescript-eslint/no-explicit-any': 'error'},
+    rules: {
+      '@typescript-eslint/no-explicit-any': 'error',
+      '@typescript-eslint/no-require-imports': 'error',
+    },
   },
   {
     files: ['src/**/*.ts'],
