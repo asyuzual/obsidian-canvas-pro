@@ -22,10 +22,13 @@ const hex = fc
   .integer({min: 0, max: 0xffffff})
   .map(n => '#' + n.toString(16).padStart(6, '0'));
 
-void test('cards and groups share the last six distinct custom choices across windows and restarts', () =>
+void test('cards and groups share the last six distinct preset and custom choices across windows and restarts', () =>
   check(
     fc.property(
-      fc.array(hex, {minLength: 1, maxLength: 12}),
+      fc.array(fc.oneof(hex, fc.integer({min: 1, max: 6}).map(String)), {
+        minLength: 1,
+        maxLength: 12,
+      }),
       fc.array(fc.nat(25), {minLength: 1, maxLength: 40}),
       (colors, choices) => {
         const storage = vault();
@@ -52,7 +55,7 @@ void test('cards and groups share the last six distinct custom choices across wi
     ),
   ));
 
-void test('native presets, clearing a color and reselecting the latest color do not evict recent choices', () => {
+void test('clearing a color, invalid presets and reselecting the latest color do not evict recent choices', () => {
   const storage = vault();
   const history = new RecentColors(storage);
   for (const value of [
@@ -60,8 +63,8 @@ void test('native presets, clearing a color and reselecting the latest color do 
     '#8ab1cd',
     '',
     '0',
-    '1',
-    '6',
+    '7',
+    '00',
     '#fff',
     '#12345678',
   ])
@@ -70,7 +73,7 @@ void test('native presets, clearing a color and reselecting the latest color do 
   assert.deepEqual(history.list(), ['#8ab1cd']);
 });
 
-void test('only valid hex colors from vault storage reach swatches', () =>
+void test('only valid preset IDs and hex colors from vault storage reach swatches', () =>
   check(
     fc.property(fc.jsonValue(), hex, (unknown, color) => {
       const raw = [
@@ -84,9 +87,16 @@ void test('only valid hex colors from vault storage reach swatches', () =>
       const colors = new RecentColors(storage).list();
       assert.ok(colors.includes(color));
       assert.equal(colors.length, new Set(colors).size);
-      for (const item of colors) assert.match(item, /^#[0-9a-f]{6}$/);
+      for (const item of colors) assert.match(item, /^(?:[1-6]|#[0-9a-f]{6})$/);
       assert.equal(storage.writes, 0);
       assert.deepEqual(storage.value, raw);
       assert.deepEqual(new RecentColors(vault({colors})).list(), []);
     }),
   ));
+
+void test('choosing a preset keeps its theme ID and preserves older custom history', () => {
+  const storage = vault(['#224499', '#e79c50']);
+  const history = new RecentColors(storage);
+  for (const choice of ['5', '1', '#224499', '1']) history.remember(choice);
+  assert.deepEqual(history.list(), ['1', '#224499', '5', '#e79c50']);
+});

@@ -327,6 +327,15 @@ html.canvas-lod-sized .mod-inside-iframe.is-live-preview .cm-content {
   border-top: 1px solid var(--background-modifier-border);
 }
 
+.canvas-lod-recent-empty {
+  grid-column: 2 / -1;
+  justify-self: start;
+  padding-inline: 2px;
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  line-height: 28px;
+}
+
 .canvas-lod-recent-icon {
   display: flex;
   color: var(--text-muted);

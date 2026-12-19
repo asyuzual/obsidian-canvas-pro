@@ -3,8 +3,16 @@ import type {App} from 'obsidian';
 const key = 'canvas-lod:recent-colors';
 const limit = 6;
 
-function hex(value: unknown) {
-  if (typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value))
+// Keep native preset IDs intact so a theme change updates their appearance.
+export function isPreset(value: string) {
+  return /^[1-6]$/.test(value);
+}
+
+function parseColor(value: unknown) {
+  if (
+    typeof value === 'string' &&
+    (isPreset(value) || /^#[0-9a-f]{6}$/i.test(value))
+  )
     return value.toLowerCase();
   return undefined;
 }
@@ -21,7 +29,7 @@ export class RecentColors {
     const colors = new Set<string>();
     if (Array.isArray(data)) {
       for (const item of data as unknown[]) {
-        const color = hex(item);
+        const color = parseColor(item);
         if (color) colors.add(color);
         if (colors.size === limit) break;
       }
@@ -30,7 +38,7 @@ export class RecentColors {
   }
 
   remember(value: string) {
-    const color = hex(value);
+    const color = parseColor(value);
     if (!color) return;
     const previous = this.list();
     if (previous[0] === color) return;

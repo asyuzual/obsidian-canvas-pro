@@ -1,7 +1,7 @@
 import {type App, setIcon, setTooltip} from 'obsidian';
 import {label} from './language';
 import {attempt, Cleanup} from './lifecycle';
-import {RecentColors} from './recent-colors';
+import {isPreset, RecentColors} from './recent-colors';
 
 interface Card {
   id: string;
@@ -30,13 +30,24 @@ function addRow(
   const icon = row.createDiv({cls: 'canvas-lod-recent-icon'});
   setIcon(icon, 'history');
   setTooltip(icon, title);
+  if (!colors.length)
+    row.createSpan({
+      cls: 'canvas-lod-recent-empty',
+      text: label(
+        '最近用过的颜色会显示在这里',
+        'Recent colors will appear here',
+      ),
+    });
   for (const color of colors) {
+    const preset = isPreset(color);
+    const name = preset ? label('预设色 ', 'Preset ') + color : color;
     const swatch = row.createEl('button', {
       cls: 'canvas-color-picker-item',
-      attr: {type: 'button', 'aria-label': color},
+      attr: {type: 'button', 'aria-label': name},
     });
-    swatch.style.setProperty('--canvas-color', color);
-    setTooltip(swatch, color);
+    if (preset) swatch.classList.add('mod-canvas-color-' + color);
+    else swatch.style.setProperty('--canvas-color', color);
+    setTooltip(swatch, name);
     swatch.addEventListener('pointerdown', event => {
       event.preventDefault();
       event.stopPropagation();
@@ -110,32 +121,70 @@ export function installColorMenu(value: unknown, app: App) {
     if (!picker || !input) return;
     const file = board.view.file;
     const cards = [...board.selection];
-    const valid = () =>
-      !board.readonly &&
+    const ownsCards = () =>
       board.view.file === file &&
       board.menu.menuEl === toolbar &&
       cards.length > 0 &&
+      cards.every(card => board.nodes.get(card.id) === card);
+    const valid = () =>
+      !board.readonly &&
+      ownsCards() &&
       board.selection.size === cards.length &&
-      cards.every(c => board.nodes.get(c.id) === c && board.selection.has(c));
+      cards.every(card => board.selection.has(card));
     if (!valid()) return;
 
-    // Dragging the system picker emits many input events. A change is a
-    // committed choice. Verify that Canvas accepted it before remembering it.
-    const remember = () =>
+    const applied = (color: string) =>
+      cards.every(card => card.getData().color?.toLowerCase() === color);
+    const initial = input.value;
+    const startedHere = applied(initial);
+    let preview: string | undefined;
+    const onInput = () => {
+      preview = input.value;
+    };
+    const commit = (color: string) => {
+      preview = undefined;
       attempt('remember canvas color', () => {
-        if (
-          valid() &&
-          cards.every(c => c.getData().color?.toLowerCase() === input.value)
-        )
-          history.remember(input.value);
+        if (valid() && applied(color)) history.remember(color);
       });
-    input.addEventListener('change', remember);
-    open.add(() => input.removeEventListener('change', remember));
+    };
+    const onChange = () => commit(input.value);
+    input.addEventListener('input', onInput);
+    input.addEventListener('change', onChange);
+    open.add(() => {
+      input.removeEventListener('input', onInput);
+      input.removeEventListener('change', onChange);
+      // The system picker can close after a stream of input events without
+      // firing change. Selection may already have moved to a different card.
+      const last = preview;
+      if (
+        last &&
+        (!startedHere || last !== initial) &&
+        ownsCards() &&
+        applied(last)
+      )
+        history.remember(last);
+    });
 
-    const colors = history.list();
-    if (!colors.length) return;
-    const row = addRow(picker, colors, color => {
+    const presets = new Map<string, HTMLElement>();
+    for (const option of Array.from(
+      picker.querySelectorAll<HTMLElement>(
+        ':scope > .canvas-color-picker-item',
+      ),
+    )) {
+      const id = option.className.match(/\bmod-canvas-color-([1-6])\b/)?.[1];
+      if (!id) continue;
+      presets.set(id, option);
+      const choose = () => commit(id);
+      option.addEventListener('click', choose);
+      open.add(() => option.removeEventListener('click', choose));
+    }
+
+    const row = addRow(picker, history.list(), color => {
       if (!valid() || !input.isConnected || !picker.contains(input)) return;
+      if (isPreset(color)) {
+        presets.get(color)?.click();
+        return;
+      }
       input.value = color;
       input.dispatchEvent(new win.Event('change', {bubbles: true}));
     });
