@@ -5,6 +5,7 @@ import {watchMarginNotes} from './canvas-import';
 import {installCardTables} from './card-tables';
 import {installCardBorders} from './card-borders';
 import {installCodePreview} from './code-preview';
+import {installColorMenu} from './color-menu';
 import {installSelectionTools} from './card-menu';
 import type {installDirectionMenus} from './direction-menu';
 import {installEdgeDisplay} from './edge-display';
@@ -137,6 +138,9 @@ export class CanvasSession extends Features {
       );
       return toolbar;
     });
+    this.mount(label('最近使用的颜色', 'Recent colors'), () =>
+      installColorMenu(canvas, app),
+    );
     this.mount(label('便签', 'Sticky notes'), () =>
       installStickyTool(canvas, host.menu),
     );
