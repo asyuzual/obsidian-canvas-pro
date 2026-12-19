@@ -11,15 +11,15 @@
 
 ![Canvas Pro — visual notes, annotations and active recall](docs/screenshots/hero.png)
 
-**Latest release · [0.1.4](https://github.com/asyuzual/obsidian-canvas-pro/releases/tag/0.1.4)**
+**Latest release · [0.1.5](https://github.com/asyuzual/obsidian-canvas-pro/releases/tag/0.1.5)**
 
-Edit **tables** directly in Canvas text cards. Use the first row, the first column, both, or neither as headers. This update also speeds up erasing dense ink and reviewing selected cards on large boards, and fixes cursor, comment autosave, and undo issues.
+Undo and redo now restore **table headers** along with your text. You can comment on a whole cell and sort rows without mixing up review progress for different questions. Nested Canvas loads previews as they come into view.
 
 ## Features
 
 ### Nested Canvas
 
-Split large boards into child canvases. Pin important cards to the parent and navigate with breadcrumbs. Previews update when the source is saved.
+Split large boards into child canvases. Pin important cards to the parent and navigate with breadcrumbs. Previews load when the child card comes into view and refresh when you save changes.
 
 ![Japanese learning canvas with pinned examples and breadcrumbs](docs/screenshots/nested-japanese.png)
 
@@ -76,7 +76,7 @@ Draw on the canvas or directly on text. Circles and underlines follow the words 
 
 Start a stroke on a card to make it move with the card. Start on the board to keep it there. New strokes that cross a card edge stay visible and can be erased from either side.
 
-Strokes are saved in the canvas file and sync across open panes. Use Canvas undo to restore an erased stroke.
+Strokes are saved in the canvas file and sync across open panes. A locked pane catches up when you unlock it. Use Canvas undo to restore an erased stroke.
 
 </details>
 
@@ -96,6 +96,8 @@ Cover your highlights, reveal answers, and review directly on Canvas. Smart revi
 Choose **Review highlights** from the context menu or run **Active Recall: review highlights** to practice all highlights regardless of schedule. Click again to cover the answer, reveal everything, skip, or press Esc to finish.
 
 Review supports text cards, sticky notes, and Markdown file cards. Pen strokes and PDF annotations stay visible. Smart review checks for progress saved in other sessions before recording an answer.
+
+In tables, Smart review uses the column heading and the other cells in the row to tell identical answers apart. Sorting rows keeps each question’s schedule. Editing the heading or question can start a new schedule.
 
 Scheduling data and hashed prompt IDs are saved locally in `data.json`. The same highlight in a Markdown file shares progress across canvases. Renaming its source or changing the surrounding paragraph can create a new prompt.
 
@@ -139,8 +141,8 @@ Focus on a card and its directly connected notes while the rest of the canvas di
 **Tables.** In Live Preview, place the cursor in a Canvas text card and click **Insert table** on the card toolbar. New 3 × 3 tables start without header styling. Existing tables keep their current appearance.
 
 - Click a cell to toggle **Header row** and **Header column** independently on the toolbar. These settings apply to the first row and first column of that table.
-- Use inline Markdown for **bold**, *italics*, `code`, and links. Select text within one cell to toggle a highlight.
-- The table stays in Markdown. Canvas Pro saves header settings with the card. If you disable the plugin, Obsidian displays its usual header row.
+- Use inline Markdown for **bold**, *italics*, `code`, and links. Select part or all of the text in a cell to toggle a highlight or add a comment.
+- The table stays in Markdown. Header settings save with the card even when the text is unchanged. If you disable the plugin, Obsidian displays its usual header row.
 
 **Sticky notes.** Click or drag the folded-corner icon in the bottom toolbar, or run **Add sticky note**. Change paper color with the card palette. Sticky notes remain standard text cards when the plugin is disabled.
 

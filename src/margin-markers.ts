@@ -1,7 +1,7 @@
 import {CardInkText} from './card-ink-text';
 import {label} from './language';
 import {attempt} from './lifecycle';
-import {locateMargin} from './margin-anchor';
+import {indexCells, locateMargin, needsCellIndex} from './margin-anchor';
 import {getMarginNotes, type MarginNote} from './margin-notes';
 import type {Source, TextBoard} from './text-selection';
 import {iconButton} from './tool-button';
@@ -68,8 +68,12 @@ function mount(
     const fragment = doc.adoptNode(createFragment());
     targets.clear();
     missing = [];
+    const cells =
+      layout && notes.some(needsCellIndex)
+        ? indexCells(layout.tableCells())
+        : undefined;
     for (const note of notes) {
-      const span = layout && locateMargin(layout.text, note);
+      const span = layout && locateMargin(layout.text, note, cells);
       const lines = span && layout?.lines(...span);
       if (!lines?.length) {
         missing.push(note.id);

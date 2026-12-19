@@ -1,3 +1,5 @@
+import type {CellRange} from './table-context';
+
 export type Point = [number, number];
 type Box = [x: number, y: number, width: number, height: number];
 export type ToLocal = (x: number, y: number) => Point | null;
@@ -432,6 +434,23 @@ export class CardTextLayout {
       chunks.push(clean);
     }
     this.text = chunks.join('');
+  }
+
+  /** Resolve visible cell spans lazily, only on cards with table comments. */
+  tableCells(): CellRange[] {
+    const cells: CellRange[] = [];
+    let current: CellRange | undefined;
+    for (const run of this.runs) {
+      const cell =
+        run.node.parentElement?.closest<HTMLTableCellElement>('td,th');
+      if (!cell) continue;
+      if (current?.cell !== cell) {
+        current = {cell, start: run.start, end: run.start};
+        cells.push(current);
+      }
+      current.end = run.start + run.length;
+    }
+    return cells;
   }
 
   private box(r: DOMRect): Box | undefined {

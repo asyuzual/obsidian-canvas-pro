@@ -245,3 +245,36 @@ void test('refresh queues behind pending grades and reports unreadable progress'
   host.readable = true;
   assert.equal(await memory.load(), true);
 });
+
+void test('only a unique legacy answer can migrate and it moves on a successful grade', async () => {
+  const first = recallKey('source', 'no', 'no', 0);
+  const second = recallKey('source', 'no', 'no', 1);
+  const key = recallKey('source', 'Question B', 'no', 0);
+  const legacy = {first, second};
+  for (const duplicate of [true, false]) {
+    const host = storage();
+    const memory = new RecallMemory(host);
+    assert.ok(await memory.grade(first, true));
+    if (duplicate) assert.ok(await memory.grade(second, true));
+    const original = memory.snapshot(first);
+    assert.deepEqual(memory.snapshot(key, legacy), duplicate ? null : original);
+    assert.equal(memory.due(key, legacy), duplicate);
+    const before = structuredClone(host.disk);
+    host.writable = false;
+    assert.equal(await memory.grade(key, true, undefined, legacy), false);
+    assert.deepEqual(host.disk, before);
+    host.writable = true;
+    assert.ok(await memory.grade(key, true, undefined, legacy));
+    assert.equal(memory.snapshot(key)?.reps, duplicate ? 1 : 2);
+    assert.equal(first in host.records(), duplicate);
+  }
+});
+
+void test('grading does not discard unrelated progress from a newer format', async () => {
+  const other = recallKey('other', 'prompt', 'answer', 0);
+  const newer = {version: 99, score: [1, 2]};
+  const host = storage({[field]: {[other]: newer}});
+  const memory = new RecallMemory(host);
+  assert.ok(await memory.grade(recallKey('source', 'q', 'a', 0), true));
+  assert.deepEqual(host.records()[other], newer);
+});

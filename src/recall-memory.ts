@@ -73,6 +73,26 @@ function valid(value: unknown): value is Progress {
   );
 }
 
+export interface LegacyPrompt {
+  first: string;
+  second: string;
+}
+
+// A pre-table schedule only names the answer. Migrate it on grading, and
+// only when both the current card and the stored data identify one prompt.
+function previousKey(
+  progress: Record<string, Progress>,
+  key: string,
+  legacy?: LegacyPrompt,
+) {
+  return legacy &&
+    !progress[key] &&
+    progress[legacy.first] &&
+    !progress[legacy.second]
+    ? legacy.first
+    : key;
+}
+
 export class RecallMemory {
   private progress: Record<string, Progress> = {};
   private pending = Promise.resolve();
@@ -94,7 +114,7 @@ export class RecallMemory {
     const progress: Record<string, Progress> = {};
     for (const [id, item] of Object.entries(stored))
       if (KEY.test(id) && valid(item)) progress[id] = item;
-    return {data, progress};
+    return {data, progress, stored};
   }
 
   load(): Promise<boolean> {
@@ -109,13 +129,16 @@ export class RecallMemory {
   }
 
   // null is a previously unseen prompt. An omitted snapshot means manual review.
-  snapshot(key: string): Readonly<Progress> | null {
-    const item = this.progress[key];
+  snapshot(key: string, legacy?: LegacyPrompt): Readonly<Progress> | null {
+    const item = this.progress[previousKey(this.progress, key, legacy)];
     return item ? {...item} : null;
   }
 
-  due(key: string): boolean {
-    return (this.progress[key]?.due ?? 0) <= this.now();
+  due(key: string, legacy?: LegacyPrompt): boolean {
+    return (
+      (this.progress[previousKey(this.progress, key, legacy)]?.due ?? 0) <=
+      this.now()
+    );
   }
 
   /** Serialize read/modify/write across all open canvases. Publish an
@@ -124,6 +147,7 @@ export class RecallMemory {
     key: string,
     remembered: boolean,
     expected?: Readonly<Progress> | null,
+    legacy?: LegacyPrompt,
   ): Promise<boolean | 'stale'> {
     if (
       typeof remembered !== 'boolean' ||
@@ -134,9 +158,10 @@ export class RecallMemory {
     this.saving.add(key);
     const result = this.pending
       .then(async () => {
-        const {data, progress} = await this.read();
+        const {data, progress, stored} = await this.read();
         const now = this.now();
-        const current = progress[key];
+        const previousId = previousKey(progress, key, legacy);
+        const current = progress[previousId];
         if (
           expected !== undefined &&
           ((current?.due ?? 0) > now || !sameData(expected, current ?? null))
@@ -154,7 +179,12 @@ export class RecallMemory {
         };
         if (!valid(updated)) return false;
         progress[key] = updated;
-        await this.plugin.saveData({...data, [FIELD]: progress});
+        const next = {...stored, [key]: updated};
+        if (previousId !== key) {
+          delete next[previousId];
+          delete progress[previousId];
+        }
+        await this.plugin.saveData({...data, [FIELD]: next});
         this.progress = progress;
         return true;
       })

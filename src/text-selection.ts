@@ -179,15 +179,29 @@ export function installTextTools(canvas: unknown, app?: App) {
     }
     // Finish the native editor before setting card metadata or taking an
     // undo snapshot. The selection change leaves the current Zen area intact.
+    function commentAnchor() {
+      if (cell) {
+        const outer = source.child?.editor?.cm as EditorView | undefined;
+        const inner = (
+          outer?.constructor as typeof EditorView | undefined
+        )?.findFromDOM?.(cell);
+        const td = cell.closest<HTMLTableCellElement>('td,th');
+        if (td && inner && inner !== outer && inner.contentDOM === cell) {
+          const {doc, selection} = inner.state;
+          const {from, to} = selection.main;
+          if (!selection.main.empty)
+            return marginAnchor(doc.toString(), from, to, td);
+        }
+      }
+      return marginAnchor(
+        editor.getValue(),
+        editor.posToOffset(editor.getCursor('from')),
+        editor.posToOffset(editor.getCursor('to')),
+      );
+    }
     const anchor =
       action === 'comment'
-        ? attempt('margin anchor', () =>
-            marginAnchor(
-              editor.getValue(),
-              editor.posToOffset(editor.getCursor('from')),
-              editor.posToOffset(editor.getCursor('to')),
-            ),
-          )
+        ? attempt('margin anchor', commentAnchor)
         : undefined;
     board.deselectAll();
     host.focus({preventScroll: true});

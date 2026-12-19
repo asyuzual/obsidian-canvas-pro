@@ -3,6 +3,7 @@ import type {App, TAbstractFile} from 'obsidian';
 import type {AllCanvasNodeData} from 'obsidian/canvas';
 import type {NativeCard, NestedBoard} from './nested-board';
 import {entryFor} from './nested-board';
+import {PreviewViewport} from './preview-viewport';
 import {PreviewFiles} from './nested-preview-files';
 import {onCanvasImport} from './canvas-import';
 import {isEntry, pinned} from './nested-data';
@@ -16,6 +17,7 @@ interface Display {
   el: HTMLElement;
   dependencies: Cleanup;
   version: number;
+  release?: number;
 }
 
 interface Actions {
@@ -52,6 +54,7 @@ async function content(app: App, path: string): Promise<Content | undefined> {
 
 export class NestedPreview {
   private readonly cleanup = new Cleanup();
+  private readonly viewport: PreviewViewport;
   private readonly files: PreviewFiles<Content>;
   private readonly entries = new Map<string, Display>();
   private readonly badges = new Map<string, HTMLElement>();
@@ -166,6 +169,15 @@ export class NestedPreview {
       this.cleanup.add(
         onCanvasImport(board, (input, replace) => this.refresh(input, replace)),
       );
+      this.viewport = new PreviewViewport(
+        board.canvasEl,
+        board.wrapperEl,
+        (id, visible) => {
+          if (visible) this.refreshCard(id);
+          else this.suspend(id);
+        },
+      );
+      this.cleanup.add(() => this.viewport.destroy());
       this.watchHandles();
       this.sync();
     } catch (error) {
@@ -177,7 +189,7 @@ export class NestedPreview {
   sync() {
     if (this.closed || this.parent === this.board.view.file) return;
     this.parent = this.board.view.file;
-    this.refresh();
+    this.refresh(undefined, true);
   }
 
   // Incremental edits touch only their IDs. A replacement or a save can
@@ -191,6 +203,7 @@ export class NestedPreview {
     } else {
       for (const id of this.board.nodes.keys()) ids.add(id);
     }
+    if (replace) for (const id of this.viewport.keys()) ids.add(id);
     if (replace || !batch?.length) {
       for (const id of this.entries.keys()) ids.add(id);
       for (const id of this.badges.keys()) ids.add(id);
@@ -202,6 +215,7 @@ export class NestedPreview {
     const card = this.board.nodes.get(id);
     const el = card?.nodeEl;
     const data = card?.getData?.();
+    this.viewport.track(id, data && isEntry(data) ? el : undefined);
     const previous = this.entries.get(id);
     if (
       previous &&
@@ -237,7 +251,16 @@ export class NestedPreview {
       badge.classList.add('canvas-lod-preview-pin');
       this.badges.set(card.id, badge);
     }
-    if (this.entries.has(card.id) || !isEntry(data)) return;
+    if (!isEntry(data) || !this.viewport.has(id)) return;
+    const display = this.entries.get(id);
+    if (display) {
+      if (display.release !== undefined) {
+        el.win.clearTimeout(display.release);
+        display.release = undefined;
+        this.render(display);
+      }
+      return;
+    }
     const root = el.createDiv({cls: 'canvas-lod-child'});
     root.addEventListener('dblclick', e => e.stopPropagation());
     const entry = {
@@ -255,13 +278,17 @@ export class NestedPreview {
   private invalidate(file: TAbstractFile, old?: string) {
     if (this.closed) return;
     if (file instanceof TFile) this.loading.delete(file);
-    if (old || file === this.board.view.file) this.refresh({nodes: []});
+    if (old || file === this.board.view.file) this.refresh({nodes: []}, !!old);
     this.files.invalidate(file.path);
     if (old) this.files.invalidate(old);
     if (!/\.canvas$/i.test(file.path) && !(old && /\.canvas$/i.test(old)))
       return;
     for (const entry of this.entries.values()) {
-      if (entry.path === file.path || entry.path === old) this.render(entry);
+      if (
+        this.viewport.has(entry.card.id) &&
+        (entry.path === file.path || entry.path === old)
+      )
+        this.render(entry);
     }
   }
 
@@ -319,6 +346,7 @@ export class NestedPreview {
     const current = () =>
       !this.closed &&
       entry.version === version &&
+      this.viewport.has(card.id) &&
       this.entries.get(card.id) === entry &&
       this.board.nodes.get(card.id) === card &&
       entryFor(card)?.file === path;
@@ -383,11 +411,24 @@ export class NestedPreview {
     );
   }
 
+  // Stop I/O immediately. Retain the shell briefly for a pan reversal.
+  private suspend(id: string) {
+    const entry = this.entries.get(id);
+    if (!entry || entry.release !== undefined) return;
+    entry.version++;
+    entry.dependencies.dispose();
+    entry.release = entry.el.win.setTimeout(() => {
+      if (this.entries.get(id) === entry && !this.viewport.has(id))
+        this.drop(id);
+    }, 180);
+  }
+
   private drop(id: string) {
     const entry = this.entries.get(id);
+    if (entry?.release !== undefined) entry.el.win.clearTimeout(entry.release);
     entry?.dependencies.dispose();
+    entry?.el.parentElement?.classList.remove('canvas-lod-entry');
     entry?.el.remove();
-    entry?.card.nodeEl?.classList.remove('canvas-lod-entry');
     this.entries.delete(id);
   }
 

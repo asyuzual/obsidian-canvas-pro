@@ -1,3 +1,5 @@
+import type {Text} from '@codemirror/state';
+import {HeaderWriter, tableState} from './table-state';
 import type {EditorView, ViewUpdate} from '@codemirror/view';
 import {Notice} from 'obsidian';
 import {watchImportedCards} from './canvas-import';
@@ -6,12 +8,18 @@ import {attempt, Cleanup} from './lifecycle';
 import {cardPreview} from './native-zoom';
 import {
   readHeaders,
-  headerHistory,
+  remapHeaders,
   tableInsertion,
   toggleHeader,
   type TableHeader,
 } from './table-headers';
 import {tableToolbar} from './table-toolbar';
+
+let history: ReturnType<typeof tableState> | undefined;
+export function tableExtension(...modules: Parameters<typeof tableState>) {
+  history = tableState(...modules);
+  return history.extension;
+}
 
 interface CardData {
   type: string;
@@ -93,15 +101,12 @@ function previewTables(board: Board) {
         return;
       }
       const records = readHeaders(card.getData().canvasLodTableHeaders);
+      const byLine = new Map(records?.map(h => [h.line, h]));
       for (const {start, el} of renderer.sections ?? []) {
         if (!el?.classList.contains('el-table') || !preview.contains(el))
           continue;
         const table = el.querySelector<HTMLElement>(':scope > table');
-        if (table)
-          paint(
-            table,
-            records?.find(h => h.line === start?.line),
-          );
+        if (table) paint(table, start ? byLine.get(start.line) : undefined);
       }
     }
     const refresh = () => {
@@ -143,10 +148,16 @@ function previewTables(board: Board) {
     }
     watches.get(card.id)?.refresh();
   }
-  const stop = watchImportedCards(board, refresh, () => {
-    for (const [id, entry] of watches)
-      if (board.nodes.get(id) !== entry.card) forget(id);
-  });
+  const stop = watchImportedCards(
+    board,
+    refresh,
+    replace => {
+      if (!replace) return;
+      for (const [id, entry] of watches)
+        if (board.nodes.get(id) !== entry.card) forget(id);
+    },
+    forget,
+  );
   return {
     refresh,
     destroy() {
@@ -158,7 +169,7 @@ function previewTables(board: Board) {
 
 // Insert only at an empty selection. Keep both halves of a split paragraph
 // and enough separation for Obsidian to recognize a Markdown table.
-function insertGrid(view: EditorView) {
+function insertGrid(view: EditorView, model?: ReturnType<typeof tableState>) {
   const {doc, selection} = view.state;
   const at = selection.main.head;
   if (
@@ -167,8 +178,9 @@ function insertGrid(view: EditorView) {
     view.state.readOnly
   )
     return;
-  const {insert, cursor} = tableInsertion(doc, at);
+  const {insert, cursor, line} = tableInsertion(doc, at);
   view.dispatch({
+    effects: model?.toggle(line, 'row'),
     changes: {from: at, insert},
     selection: {anchor: cursor},
     scrollIntoView: true,
@@ -176,16 +188,6 @@ function insertGrid(view: EditorView) {
   });
   if (view.state.doc.sliceString(at, at + insert.length) !== insert) return;
   return view.state.doc.lineAt(cursor).number - 1;
-}
-
-function sameHeaders(a: TableHeader[], b: TableHeader[]) {
-  return (
-    a.length === b.length &&
-    a.every(
-      (x, i) =>
-        x.line === b[i].line && x.column === b[i].column && x.row === b[i].row,
-    )
-  );
 }
 
 export function installCardTables(value: unknown) {
@@ -245,77 +247,86 @@ export function installCardTables(value: unknown) {
     );
     cleanup.add(() => tools.destroy());
 
-    // Never feed the draft back into the editor. Preserve the node's last
-    // committed text when writing only our metadata. Native Canvas commits
-    // the in-progress Markdown and these settings together on its next save.
-    function store(
-      expected: TableHeader[],
-      next: TableHeader[],
-      explicit: boolean,
-    ) {
-      if (
-        !view ||
-        !enabled() ||
-        view !== card.child?.editor?.cm ||
-        view.state.readOnly
-      )
-        return false;
-      if (explicit) board.requestPushHistory.run();
-      const current = card.getData();
-      const headers = readHeaders(current.canvasLodTableHeaders);
-      if (
-        current.type !== 'text' ||
-        !headers ||
-        !sameHeaders(headers, expected)
-      )
-        return false;
-      const data = {...current};
-      if (next.length) data.canvasLodTableHeaders = next;
-      else delete data.canvasLodTableHeaders;
-      card.setData(data);
-      const stored = readHeaders(card.getData().canvasLodTableHeaders);
-      if (!stored || !sameHeaders(stored, next)) return false;
-      if (explicit && current.text === view.state.doc.toString()) {
-        board.requestSave();
-        board.requestPushHistory.run();
+    let writer: HeaderWriter | undefined;
+    let headers: TableHeader[] | undefined;
+    let model: typeof history;
+    let composition: {doc: Text; headers: TableHeader[]} | undefined;
+    let saved = true;
+
+    function connect(cm?: EditorView) {
+      if (view) mounted.delete(view.dom);
+      view = cm?.dom.ownerDocument === doc ? cm : undefined;
+      writer = undefined;
+      model = undefined;
+      composition = undefined;
+      if (!view) return;
+      const data = card.getData();
+      headers = readHeaders(data.canvasLodTableHeaders);
+      if (!headers || data.type !== 'text') return;
+      const editor = view;
+      writer = new HeaderWriter(
+        {
+          getData: () => card.getData(),
+          setData: data => card.setData(data),
+          history: () => board.requestPushHistory.run(),
+          save: () => board.requestSave(),
+          refresh: () => preview.refresh(card),
+          writable: () =>
+            !board.readonly &&
+            !editor.state.readOnly &&
+            board.view.file === file &&
+            board.nodes.get(card.id) === card &&
+            (!card.isEditing || card.child?.editor?.cm === editor),
+        },
+        headers,
+        data.text,
+      );
+      if (history) {
+        const initial = headers;
+        const extension = history;
+        attempt('attach table history', () =>
+          editor.dispatch(extension.seed(initial)),
+        );
+        if (history.read(editor.state) === initial) model = history;
       }
-      preview.refresh(card);
-      return true;
+      mounted.set(view.dom, update);
     }
 
-    const mapHeaders = headerHistory();
+    function flush(previous?: Text) {
+      if (!view || !writer || !headers || composing) return;
+      saved = writer.sync(headers, view.state.doc, previous);
+    }
+
     function update(u: ViewUpdate) {
-      if (u.view !== view) return;
-      if (u.docChanged && board.nodes.get(card.id) === card) {
-        const old = readHeaders(card.getData().canvasLodTableHeaders);
-        if (old) {
-          const next = mapHeaders(
-            old,
-            u.startState.doc,
-            u.state.doc,
-            u.changes,
-            u.transactions.some(
-              t => t.isUserEvent('undo') || t.isUserEvent('redo'),
-            ),
-          );
-          if (!sameHeaders(old, next)) store(old, next, false);
-        }
-      }
-      if (u.docChanged || u.selectionSet || u.viewportChanged || u.focusChanged)
+      if (u.view !== view || !headers) return;
+      const next =
+        model?.read(u.state) ??
+        (u.docChanged
+          ? remapHeaders(headers, u.startState.doc, u.state.doc, u.changes)
+          : headers);
+      const changed = headers !== next;
+      headers = next;
+      if (u.docChanged || changed) flush(u.startState.doc);
+      if (
+        changed ||
+        u.docChanged ||
+        u.selectionSet ||
+        u.viewportChanged ||
+        u.focusChanged
+      )
         schedule();
     }
     function inspect() {
       const cm = card.child?.editor?.cm;
-      if (cm !== view) {
-        if (view) mounted.delete(view.dom);
-        view = cm?.dom.ownerDocument === doc ? cm : undefined;
-        if (view) mounted.set(view.dom, update);
-      }
-      if (!view || view.state.readOnly || card.child?.editMode?.sourceMode)
+      if (cm !== view) connect(cm);
+      if (
+        !view ||
+        !headers ||
+        view.state.readOnly ||
+        card.child?.editMode?.sourceMode
+      )
         return;
-      const data = card.getData();
-      const headers = readHeaders(data.canvasLodTableHeaders);
-      if (data.type !== 'text' || !headers) return;
+      const byLine = new Map(headers.map(h => [h.line, h]));
       const {doc: text, selection} = view.state;
       const cursor = text.lineAt(selection.main.head).number - 1;
       let current: TableHeader | undefined;
@@ -325,7 +336,7 @@ export function installCardTables(value: unknown) {
         ),
       )) {
         const line = text.lineAt(view.posAtDOM(table)).number - 1;
-        const header = headers.find(h => h.line === line);
+        const header = byLine.get(line);
         paint(table, header);
         if (
           table.contains(doc.activeElement) ||
@@ -345,25 +356,29 @@ export function installCardTables(value: unknown) {
     }
     function apply(action: 'insert' | 'row' | 'column') {
       const state = inspect();
-      if (!view || !enabled() || !state || view.composing) return false;
+      if (!view || !headers || !enabled() || !state || view.composing)
+        return false;
       let line = state.current?.line;
       if (action === 'insert') {
         if (line !== undefined || !state.empty) return false;
-        line = insertGrid(view);
+        line = insertGrid(view, model);
         if (line === undefined) return false;
         focusFirst = view.state.selection.main.head;
       }
       if (line === undefined) return false;
-      const old = readHeaders(card.getData().canvasLodTableHeaders);
-      if (!old) return false;
-      const next = toggleHeader(
-        old,
-        line,
-        action === 'insert' ? 'row' : action,
-      );
-      const ok = store(old, next, true);
+      if (model) {
+        if (action !== 'insert')
+          view.dispatch({effects: model.toggle(line, action)});
+      } else {
+        headers = toggleHeader(
+          headers,
+          line,
+          action === 'insert' ? 'row' : action,
+        );
+        flush();
+      }
       schedule();
-      return ok;
+      return saved;
     }
     function schedule() {
       if (scheduled) return;
@@ -402,6 +417,7 @@ export function installCardTables(value: unknown) {
       'compositionstart',
       () => {
         composing = true;
+        if (view && headers) composition = {doc: view.state.doc, headers};
       },
       options,
     );
@@ -409,6 +425,12 @@ export function installCardTables(value: unknown) {
       'compositionend',
       () => {
         composing = false;
+        if (view && composition && view.state.doc.eq(composition.doc)) {
+          headers = composition.headers;
+          if (model) view.dispatch(model.seed(headers));
+        }
+        composition = undefined;
+        attempt('commit composed table changes', flush);
         schedule();
       },
       options,
@@ -435,6 +457,7 @@ export function installCardTables(value: unknown) {
       observer.disconnect();
       win.cancelAnimationFrame(scheduled);
       if (view) {
+        attempt('finish table changes', flush);
         mounted.delete(view.dom);
         clear(view.contentDOM);
       }

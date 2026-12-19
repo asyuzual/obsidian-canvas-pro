@@ -4,7 +4,7 @@ import {Cleanup, attempt} from './lifecycle';
 import {reviewBar} from './recall-bar';
 import {scope, addHighlights, isReviewKey, reviewCards} from './recall-items';
 import type {RecallBoard} from './recall-items';
-import type {RecallMemory} from './recall-memory';
+import type {LegacyPrompt, RecallMemory} from './recall-memory';
 import {toolButton} from './tool-button';
 
 const CLOZE = 'canvas-lod-cloze';
@@ -74,6 +74,7 @@ function begin(
   const shown = new Set<string>();
   const answered = new Set<string>();
   const marks = new Map<HTMLElement, string>();
+  const legacy = new Map<string, LegacyPrompt>();
   const schedules = new Map<string, ReturnType<RecallMemory['snapshot']>>();
   let hasHighlights = false;
   let current: string | undefined;
@@ -129,25 +130,27 @@ function begin(
     answered.add(key);
     current = undefined;
     render();
-    void memory.grade(key, remembered, schedules.get(key)).then(saved => {
-      if (saved === 'stale') {
+    void memory
+      .grade(key, remembered, schedules.get(key), legacy.get(key))
+      .then(saved => {
+        if (saved === 'stale') {
+          new Notice(
+            label(
+              '这道题的进度已更新，本次跳过。',
+              'Review progress changed. This answer was skipped.',
+            ),
+          );
+          return;
+        }
+        if (saved) return;
+        answered.delete(key);
         new Notice(
           label(
-            '这道题的进度已更新，本次跳过。',
-            'Review progress changed. This answer was skipped.',
+            '未能保存，重新揭晓后可重试。',
+            'Review not saved. Reveal again to retry.',
           ),
         );
-        return;
-      }
-      if (saved) return;
-      answered.delete(key);
-      new Notice(
-        label(
-          '未能保存，重新揭晓后可重试。',
-          'Review not saved. Reveal again to retry.',
-        ),
-      );
-    });
+      });
   }
 
   function reveal(event: Event) {
@@ -191,11 +194,12 @@ function begin(
   const cards = reviewCards(board, selection);
   function addCards(elements?: Iterable<HTMLElement>) {
     for (const node of cards(elements)) {
-      addHighlights(node, file?.path ?? '', (mark, key) => {
+      addHighlights(node, file?.path ?? '', (mark, key, previous) => {
+        if (previous) legacy.set(key, previous);
         hasHighlights = true;
         if (due && !schedules.has(key)) {
-          if (!memory.due(key)) return;
-          schedules.set(key, memory.snapshot(key));
+          if (!memory.due(key, previous)) return;
+          schedules.set(key, memory.snapshot(key, previous));
         }
         mark.classList.add(CLOZE);
         mark.setAttribute('role', 'button');

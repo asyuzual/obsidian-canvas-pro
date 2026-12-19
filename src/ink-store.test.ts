@@ -836,3 +836,76 @@ void test('mandatory hooks roll back, optional hooks can be absent, unload prese
       },
     ),
   ));
+
+void test('locked peers apply migration before erasure only to the original stroke version', () =>
+  check(
+    fc.property(
+      mark,
+      fc.boolean(),
+      fc.boolean(),
+      fc.constantFrom(
+        'same',
+        'width',
+        'path',
+        'boundary',
+        'anchor',
+        'duplicate',
+      ),
+      (stroke, erase, locked, kind) => {
+        const file = {};
+        using source = pane(file);
+        using peer = pane(file);
+        source.card('x', ink(stroke));
+        const other =
+          kind === 'width'
+            ? {...stroke, width: stroke.width + 1}
+            : kind === 'path'
+              ? {...stroke, points: [...stroke.points, [0, 1]]}
+              : kind === 'boundary'
+                ? {...stroke, crossing: true}
+                : kind === 'anchor'
+                  ? {...stroke, textAnchor: {...quote, quote: 'other'}}
+                  : structuredClone(stroke);
+        const fields = kind === 'duplicate' ? ink(other, other) : ink(other);
+        const target = peer.card('x', fields);
+        const original = structuredClone(target.getData());
+        peer.canvas.readonly = locked;
+        const early = {
+          nodes: [{id: 'x', ...ink({...stroke, width: stroke.width + 1})}],
+        };
+        peer.canvas.history.data = [early, peer.canvas.getData()];
+        source.store.bindLegacy('x', new Map([[stroke.id, quote]]));
+        if (erase)
+          assert.ok(source.store.remove(source.store.strokesFor('x')[0]));
+        if (locked) assert.deepEqual(target.getData(), original);
+        peer.canvas.readonly = false;
+        peer.resume();
+        assert.equal(peer.counts().saves, 0);
+        assert.equal(peer.canvas.history.data[0], early);
+        if (kind === 'same')
+          assert.deepEqual(
+            peer.store.strokesFor('x'),
+            erase ? [] : [{...stroke, nodeId: 'x', textAnchor: quote}],
+          );
+        else assert.deepEqual(target.getData(), original);
+      },
+    ),
+  ));
+
+void test('a delayed legacy migration never writes into a replacement card or another file', () => {
+  const stroke = {id: 'old', width: 2, points: [[1, 2]]};
+  for (const replace of [true, false]) {
+    const file = {};
+    using source = pane(file);
+    using peer = pane(file);
+    source.card('x', ink(stroke));
+    peer.card('x', ink(stroke));
+    peer.canvas.readonly = true;
+    source.store.bindLegacy('x', new Map([['old', quote]]));
+    if (replace) peer.card('x', ink(stroke));
+    else peer.canvas.view.file = {};
+    peer.canvas.readonly = false;
+    peer.resume();
+    assert.equal(peer.counts().writes, 0);
+  }
+});

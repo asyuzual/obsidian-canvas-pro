@@ -123,7 +123,7 @@ const stores = new Set<InkStore>();
 const validated = new WeakMap<unknown[], StoredStroke[]>();
 const empty: readonly StoredStroke[] = [];
 
-function read(record: JsonRecord) {
+function read(record: JsonRecord): readonly StoredStroke[] {
   const field = record[FIELD];
   if (!isInkField(field)) return empty;
   const cached = validated.get(field.strokes);
@@ -199,11 +199,29 @@ function edit(record: JsonRecord, edits: readonly PeerEdit[]) {
 }
 
 type Matches = ReadonlyMap<string, TextAnchor | null>;
-type Bindings = ReadonlyMap<string, Matches>;
+interface Binding {
+  before: StoredStroke;
+  anchor: TextAnchor | null;
+}
+type Migrations = ReadonlyMap<string, Binding>;
+type Bindings = ReadonlyMap<string, Migrations>;
 
-function withLegacyAnchors(record: JsonRecord, anchors: Matches) {
+// Duplicate IDs are ambiguous even when one geometry happens to match.
+function duplicateIds(strokes: unknown[]) {
+  const seen = new Set<string>();
+  const duplicates = new Set<string>();
+  for (const entry of strokes) {
+    if (!isRecord(entry) || typeof entry.id !== 'string') continue;
+    if (seen.has(entry.id)) duplicates.add(entry.id);
+    seen.add(entry.id);
+  }
+  return duplicates;
+}
+
+function withLegacyAnchors(record: JsonRecord, anchors: Migrations) {
   const field = record[FIELD];
   if (!isInkField(field)) return;
+  const duplicates = duplicateIds(field.strokes);
   let changed = false;
   const strokes = field.strokes.map(stroke => {
     if (
@@ -213,8 +231,14 @@ function withLegacyAnchors(record: JsonRecord, anchors: Matches) {
       stroke.underlineChecked !== undefined
     )
       return stroke;
-    const textAnchor = anchors.get(stroke.id);
-    if (textAnchor === undefined || !isStroke(stroke)) return stroke;
+    const binding = anchors.get(stroke.id);
+    if (
+      !binding ||
+      duplicates.has(stroke.id) ||
+      !matchesStroke(stroke, binding.before)
+    )
+      return stroke;
+    const textAnchor = binding.anchor;
     changed = true;
     return textAnchor === null
       ? {...stroke, textAnchor, underlineChecked: true}
@@ -231,7 +255,7 @@ function bindHistory(snapshots: unknown[], updates: Bindings) {
   // A snapshot index avoids copying the pending IDs for each history entry.
   const targets = new Map<
     string,
-    {anchors: Matches; seen: number; node?: JsonRecord; result?: JsonRecord}
+    {anchors: Migrations; seen: number; node?: JsonRecord; result?: JsonRecord}
   >();
   for (const [id, anchors] of updates) targets.set(id, {anchors, seen: -1});
   for (let i = 0; i < snapshots.length; i++) {
@@ -280,6 +304,7 @@ interface WaitingPeer {
   file: unknown;
   owner?: InkNode;
   edits: Map<string, PeerEdit>;
+  migrations?: Map<string, {binding: Binding; source: PeerEdit['source']}>;
   stop?: () => void;
 }
 
@@ -438,22 +463,71 @@ export class InkStore {
 
   /** A render may discover many old annotations. Save only once, without
    * adding an undo step or replacing another pane's pending Markdown. */
-  bindLegacyBatch(updates: Bindings) {
+  bindLegacyBatch(updates: ReadonlyMap<string, Matches>) {
     const {file} = this.canvas.view;
     if (!updates.size || !file || this.canvas.readonly) return;
     const peers = [...stores].filter(peer =>
       attempt('legacy ink pane', () => peer.canvas.view.file === file),
     );
-    const changed = this.bind(updates, peers);
+    const prepared = new Map<string, Migrations>();
+    for (const [id, matches] of updates) {
+      attempt('legacy ink versions', () => {
+        const node = this.canvas.nodes.get(id);
+        if (!writable(node) || node.isEditing) return;
+        const data = node.getData();
+        const field = data[FIELD];
+        if (!isInkField(field)) return;
+        const duplicates = duplicateIds(field.strokes);
+        const bindings = new Map<string, Binding>();
+        for (const before of read(data)) {
+          const anchor = matches.get(before.id);
+          if (
+            anchor !== undefined &&
+            !duplicates.has(before.id) &&
+            before.underlineChecked === undefined &&
+            !before.textAnchor
+          )
+            bindings.set(before.id, {before, anchor});
+        }
+        if (bindings.size) prepared.set(id, bindings);
+      });
+    }
+    const changed = this.bind(prepared, peers);
     if (!changed.size) return;
     this.canvas.requestSave(false);
     for (const peer of peers)
-      if (peer !== this) attempt('legacy ink sync', () => peer.bind(changed));
+      if (peer !== this)
+        attempt('legacy ink sync', () =>
+          peer.receiveBindings(file, changed, this.source),
+        );
+  }
+
+  private receiveBindings(
+    file: unknown,
+    changes: Bindings,
+    source: PeerEdit['source'],
+  ) {
+    if (this.canvas.view.file !== file) return;
+    const ready = new Map<string, Migrations>();
+    for (const [id, bindings] of changes) {
+      const owner = this.canvas.nodes.get(id);
+      if (!owner) continue;
+      if (!this.canvas.readonly && !owner.isEditing && !this.waiting.has(id)) {
+        ready.set(id, bindings);
+        continue;
+      }
+      const batch = this.defer(file, id, owner);
+      batch.migrations ??= new Map();
+      for (const [key, binding] of bindings)
+        batch.migrations.set(key, {binding, source});
+      this.resume(id, batch);
+    }
+    if (ready.size) this.bind(ready);
   }
 
   private bind(updates: Bindings, peers?: InkStore[]) {
     const c = this.canvas;
-    const changed = new Map<string, Matches>();
+    const changed = new Map<string, Migrations>();
     if (c.readonly || typeof c.history.replace !== 'function') return changed;
     for (const [id, matches] of updates) {
       if (
@@ -461,7 +535,7 @@ export class InkStore {
         peers?.some(peer =>
           attempt(
             'legacy ink editor',
-            () => peer.canvas.nodes.get(id)?.isEditing,
+            () => !peer.canvas.readonly && peer.canvas.nodes.get(id)?.isEditing,
           ),
         )
       )
@@ -615,6 +689,21 @@ export class InkStore {
     this.mirrored = snapshot;
   }
 
+  private defer(file: unknown, id: Owner, owner?: InkNode) {
+    const old = this.waiting.get(id);
+    if (old && old.file === file && old.owner === owner) return old;
+    if (old) this.cancelPeer(id);
+    this.mirrored = undefined;
+    const batch: WaitingPeer = {file, owner, edits: new Map()};
+    this.waiting.set(id, batch);
+    const resume = () => {
+      attempt('deferred ink sync', () => this.resume(id, batch));
+    };
+    queueMicrotask(resume);
+    batch.stop = this.watchPeer?.(id, resume);
+    return batch;
+  }
+
   // Never call setData while the host owns an active text editor. Queue
   // just the ink deltas, then merge them into the latest card in one step.
   private receive(file: unknown, change: PeerEdit) {
@@ -622,32 +711,16 @@ export class InkStore {
     if (c.view.file !== file) return;
     const id = change.stroke.nodeId;
     const owner = id === undefined ? undefined : c.nodes.get(id);
-    let pending = this.waiting.get(id);
-    if (pending && (pending.file !== file || pending.owner !== owner)) {
-      this.cancelPeer(id);
-      pending = undefined;
-    }
     if (id !== undefined && !owner) return;
-    if (pending) {
-      const prior = pending.edits.get(change.stroke.id);
-      if (!change.adding && prior?.adding && prior.source === change.source)
-        change = {...change, addedThenErased: true};
-      pending.edits.set(change.stroke.id, change);
-      this.resume(id, pending);
-    } else if (owner?.isEditing || c.readonly) {
-      this.mirrored = undefined;
-      const batch: WaitingPeer = {
-        file,
-        owner,
-        edits: new Map([[change.stroke.id, change]]),
-      };
-      this.waiting.set(id, batch);
-      const resume = () => {
-        attempt('deferred ink sync', () => this.resume(id, batch));
-      };
-      queueMicrotask(resume);
-      batch.stop = this.watchPeer?.(id, resume);
-    } else this.mirror(id, [change]);
+    if (!owner?.isEditing && !c.readonly && !this.waiting.has(id))
+      return this.mirror(id, [change]);
+    const pending = this.defer(file, id, owner);
+    const prior = pending.edits.get(change.stroke.id);
+    if (!change.adding && prior?.adding && prior.source === change.source)
+      change = {...change, addedThenErased: true};
+    if (change.adding) pending.migrations?.delete(change.stroke.id);
+    pending.edits.set(change.stroke.id, change);
+    this.resume(id, pending);
   }
 
   private resume(id: Owner, batch: WaitingPeer) {
@@ -660,6 +733,21 @@ export class InkStore {
       return this.cancelPeer(id);
     if (batch.owner?.isEditing || c.readonly) return;
     this.cancelPeer(id);
+    // Apply an anchor to the exact legacy geometry before comparing an
+    // erasure made against its migrated version. The two steps share a lock.
+    if (id !== undefined && batch.migrations?.size) {
+      const changes = new Map<string, Binding>();
+      for (const [key, {binding, source}] of batch.migrations) {
+        if (
+          attempt(
+            'ink migration source',
+            () => !source.canvas || source.canvas.view.file === batch.file,
+          )
+        )
+          changes.set(key, binding);
+      }
+      if (changes.size) this.bind(new Map([[id, changes]]));
+    }
     const edits = [...batch.edits.values()].filter(
       ({source, superseded}) =>
         !superseded &&

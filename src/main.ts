@@ -1,7 +1,7 @@
 import {label, setReleaseLanguage} from './language';
 import {Menu, Modal, Notice, Plugin, apiVersion, getLanguage} from 'obsidian';
 import type {Command, View} from 'obsidian';
-import {updateCardTables} from './card-tables';
+import {tableExtension, updateCardTables} from './card-tables';
 import {cardCaret, refreshOpenCardEditors} from './card-caret';
 import {flushEditorRows} from './editor-rows';
 import {codeEditor} from './code-editor';
@@ -123,16 +123,26 @@ export default class CanvasLodPlugin extends Plugin {
   // A missing language parser must not disable the caret or the rest of
   // Canvas. Resolve each host module independently of the plugin entry point.
   private async loadEditorExtensions() {
-    const [view, state, language] = await Promise.allSettled([
+    const [view, state, language, commands] = await Promise.allSettled([
       import('@codemirror/view'),
       import('@codemirror/state'),
       import('@codemirror/language'),
+      import('@codemirror/commands'),
     ]);
     if (this.stopped) return;
     if (language.status === 'fulfilled')
       attempt('highlight parser', () => setHighlightLanguage(language.value));
     if (view.status !== 'fulfilled') return;
     const {ViewPlugin, EditorView} = view.value;
+    if (state.status === 'fulfilled')
+      attempt('table history', () =>
+        this.registerEditorExtension(
+          tableExtension(
+            state.value,
+            commands.status === 'fulfilled' ? commands.value : undefined,
+          ),
+        ),
+      );
     if (EditorView?.updateListener?.of)
       attempt('table changes', () =>
         this.registerEditorExtension(

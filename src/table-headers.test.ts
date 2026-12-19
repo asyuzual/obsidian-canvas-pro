@@ -4,7 +4,6 @@ import fc from 'fast-check';
 import {check} from './property';
 import {ChangeSet, Text, type ChangeSpec} from '@codemirror/state';
 import {
-  headerHistory,
   tableInsertion,
   readHeaders,
   remapHeaders,
@@ -112,80 +111,6 @@ void test('removed dividers and stale anchors never attach to the next table', (
   assert.deepEqual(edit('Some prose\n---', {from: 0, insert: 'X'}), []);
 });
 
-void test('only undo restores deleted settings between identical tables', () =>
-  check(
-    fc.property(
-      fc.nat(12),
-      fc.integer({min: 1, max: 24}),
-      fc.nat(12),
-      (prefix, count, suffix) => {
-        const block = table + '\n\n';
-        const headers = Array.from(
-          {length: prefix + count + suffix},
-          (_, i) => ({line: 4 * i, row: false, column: i % 2 === 0}),
-        );
-        const before = Text.of(block.repeat(headers.length).split('\n'));
-        const change = ChangeSet.of(
-          {from: prefix * block.length, to: (prefix + count) * block.length},
-          before.length,
-        );
-        const after = change.apply(before);
-        const reverse = change.invert(before);
-        const apply = headerHistory();
-        const left = apply(headers, before, after, change, false);
-        const surviving = headers.filter(
-          (_, i) => i < prefix || i >= prefix + count,
-        );
-        assert.deepEqual(
-          left,
-          surviving.map((h, i) => ({...h, line: 4 * i})),
-        );
-        assert.deepEqual(apply(left, after, before, reverse, false), surviving);
-        const restored = apply(
-          left,
-          after,
-          reverse.apply(after),
-          reverse,
-          true,
-        );
-        assert.deepEqual(
-          restored.sort((a, b) => a.line - b.line),
-          headers,
-        );
-      },
-    ),
-  ));
-
-void test('grouped undo restores every deleted table but respects a later header reset', () =>
-  check(
-    fc.property(fc.integer({min: 2, max: 14}), count => {
-      const block = table + '\n\n';
-      const original = Text.of(block.repeat(count + 1).split('\n'));
-      const apply = headerHistory();
-      const headers = Array.from({length: count + 1}, (_, i) => ({
-        ...first,
-        line: 4 * i,
-      }));
-      let left = headers;
-      let doc = original;
-      let grouped = ChangeSet.empty(doc.length);
-      for (let i = 0; i < count; i++) {
-        const change = ChangeSet.of({from: 0, to: block.length}, doc.length);
-        const after = change.apply(doc);
-        left = apply(left, doc, after, change, false);
-        grouped = grouped.compose(change);
-        doc = after;
-      }
-      assert.deepEqual(left, [first]);
-      const reset = toggleHeader(left, 0, 'row');
-      const undo = grouped.invert(original);
-      assert.deepEqual(
-        apply(reset, doc, undo.apply(doc), undo, true),
-        headers.slice(0, count),
-      );
-    }),
-  ));
-
 void test('inserting a grid separates both neighbors and targets its first cell', () => {
   const side = fc
     .array(fc.constantFrom('a', '文', '😀', '|', '\n'))
@@ -193,8 +118,9 @@ void test('inserting a grid separates both neighbors and targets its first cell'
   check(
     fc.property(side, side, (left, right) => {
       const doc = Text.of((left + right).split('\n'));
-      const {insert, cursor} = tableInsertion(doc, left.length);
+      const {insert, cursor, line} = tableInsertion(doc, left.length);
       const result = left + insert + right;
+      assert.equal(result.slice(0, cursor).split('\n').length - 1, line);
       assert.equal(result.slice(cursor - 2, cursor + 1), '|  ');
       assert.equal(insert.trim().split('\n').length, 4);
       if (left.trim()) assert.ok(result.slice(0, cursor - 2).endsWith('\n\n'));
@@ -206,4 +132,60 @@ void test('inserting a grid separates both neighbors and targets its first cell'
         );
     }),
   );
+});
+
+void test('equal replacements preserve every override, even on identical tables', () =>
+  check(
+    fc.property(
+      fc.nat(10),
+      fc.integer({min: 1, max: 18}),
+      fc.boolean(),
+      (prefix, count, partial) => {
+        const start = 'intro\n'.repeat(prefix);
+        const text = start + (table + '\n\n').repeat(count);
+        const from = partial ? start.length : 0;
+        const headers = Array.from({length: count}, (_, i) => ({
+          ...first,
+          line: prefix + i * 4,
+          column: !!(i % 2),
+        }));
+        assert.deepEqual(
+          edit(
+            text,
+            {from, to: text.length, insert: text.slice(from)},
+            headers,
+          ),
+          headers,
+        );
+      },
+    ),
+  ));
+
+void test('unique table blocks follow a bulk rewrite without assigning defaults to their neighbors', () =>
+  check(
+    fc.property(
+      fc.uniqueArray(fc.nat(10000), {minLength: 2, maxLength: 12}),
+      fc.nat(4),
+      (ids, gap) => {
+        const render = (keys: number[]) =>
+          keys.map(k => table.replace('One', 'K' + k)).join('\n\n');
+        const text = 'context\n' + render(ids);
+        const insert = 'new\n'.repeat(gap) + render([...ids].reverse());
+        const records = ids
+          .map((_, i) => ({...first, line: 1 + 4 * i, column: !!(i % 2)}))
+          .slice(1);
+        assert.deepEqual(
+          edit(text, {from: 0, to: text.length, insert}, records),
+          records.map((h, i) => ({...h, line: gap + 4 * (ids.length - i - 2)})),
+        );
+      },
+    ),
+  ));
+
+void test('ambiguous pasted blocks cannot borrow another copy’s headers', () => {
+  const editAll = (value: string) =>
+    edit(two, {from: 0, to: two.length, insert: value}, [first, second]);
+  assert.deepEqual(editAll('updated\n\n' + two), []);
+  assert.deepEqual(editAll(table), []);
+  assert.deepEqual(editAll(two.replace('One', 'changed')), []);
 });

@@ -1,3 +1,5 @@
+import {cellContext} from './table-context';
+import type {LegacyPrompt} from './recall-memory';
 import {cardPreview} from './native-zoom';
 import {recallKey} from './recall-memory';
 
@@ -132,7 +134,7 @@ function plain(el: Element) {
 export function addHighlights(
   node: Note,
   path: string,
-  add: (mark: HTMLElement, key: string) => void,
+  add: (mark: HTMLElement, key: string, legacy?: LegacyPrompt) => void,
 ) {
   const root = cardPreview(node.nodeEl);
   if (!root) return;
@@ -147,7 +149,10 @@ export function addHighlights(
   const original =
     typeof origin === 'string' && /\.canvas$/i.test(origin) ? origin : path;
   const source = data.file ? ['file', data.file] : ['text', original, node.id];
+  const sourceId = JSON.stringify(source);
   const occurrences = new Map<string, number>();
+  const tableCounts = new Map<string, number>();
+  const ordered: (() => void)[] = [];
   const paragraphs = new Map<Element, string>();
   for (const mark of Array.from(marks)) {
     if (
@@ -171,6 +176,35 @@ export function addHighlights(
     const signature = JSON.stringify([context, answer]);
     const occurrence = occurrences.get(signature) ?? 0;
     occurrences.set(signature, occurrence + 1);
-    add(mark, recallKey(JSON.stringify(source), context, answer, occurrence));
+    const cell = mark.closest<HTMLTableCellElement>('td,th');
+    const row = cell && cellContext(cell);
+    if (!row) {
+      const key = recallKey(sourceId, context, answer, occurrence);
+      ordered.push(() => add(mark, key));
+      continue;
+    }
+    const question = JSON.stringify([row, context, answer]);
+    const index = tableCounts.get(question) ?? 0;
+    tableCounts.set(question, index + 1);
+    const originalContext = context;
+    ordered.push(() => {
+      // Identical rows cannot be distinguished after deletion. Keep their
+      // schedules separate from a later, unambiguous single occurrence.
+      const key = recallKey(
+        sourceId,
+        JSON.stringify(['table', question, tableCounts.get(question)]),
+        answer,
+        index,
+      );
+      const legacy =
+        occurrences.get(signature) === 1
+          ? {
+              first: recallKey(sourceId, originalContext, answer, 0),
+              second: recallKey(sourceId, originalContext, answer, 1),
+            }
+          : undefined;
+      add(mark, key, legacy);
+    });
   }
+  for (const emit of ordered) emit();
 }

@@ -379,16 +379,25 @@ class CardSurface extends Surface {
   }
 
   override show(strokes: readonly InkStroke[]) {
-    this.strokes = strokes;
     if (this.checked.size) {
-      const legacy = new Set(
-        strokes
-          .filter(s => !s.textAnchor && s.underlineChecked === undefined)
-          .map(s => s.id),
-      );
+      const old = new Map(this.strokes.map(s => [s.id, s]));
+      const valid = new Set<string>();
+      for (const stroke of strokes) {
+        const prior = old.get(stroke.id);
+        if (
+          prior &&
+          stroke.points === prior.points &&
+          stroke.width === prior.width &&
+          stroke.crossing === prior.crossing &&
+          stroke.textAnchor === prior.textAnchor &&
+          stroke.underlineChecked === undefined
+        )
+          valid.add(stroke.id);
+      }
       for (const id of this.checked.keys())
-        if (!legacy.has(id)) this.checked.delete(id);
+        if (!valid.has(id)) this.checked.delete(id);
     }
+    this.strokes = strokes;
     this.render(false);
   }
 

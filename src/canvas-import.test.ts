@@ -204,3 +204,61 @@ void test('a later history wrapper can unwind after the final import subscriber'
   await Promise.resolve();
   assert.equal(board.applyHistory, applyHistory);
 });
+
+void test('direct deletes and clear release previews even on hosts with importData', () =>
+  check(
+    fc.asyncProperty(
+      fc.uniqueArray(fc.nat(200), {minLength: 2, maxLength: 35}),
+      fc.boolean(),
+      async (ids, useBoard) => {
+        const nodes = new Map(ids.map(n => [String(n), {id: String(n)}]));
+        const board = {
+          nodes,
+          importData() {},
+          ...(useBoard
+            ? {
+                removeNode(node: {id: string}) {
+                  nodes.delete(node.id);
+                },
+                clear() {
+                  nodes.clear();
+                },
+              }
+            : {}),
+        };
+        const watched = new Set<string>();
+        let renders = 0;
+        let reconciles = 0;
+        const stop = watchImportedCards(
+          board,
+          card => {
+            watched.add(card.id);
+            renders++;
+          },
+          replace => {
+            if (!replace) return;
+            reconciles++;
+            for (const id of watched) if (!nodes.has(id)) watched.delete(id);
+          },
+          id => watched.delete(id),
+        );
+        assert.equal(renders, ids.length);
+        for (const n of ids.slice(1)) {
+          if (board.removeNode) board.removeNode({id: String(n)});
+          else nodes.delete(String(n));
+        }
+        await Promise.resolve();
+        assert.deepEqual([...watched], [String(ids[0])]);
+        assert.equal(renders, ids.length);
+        assert.equal(reconciles, 0);
+        if (board.clear) board.clear();
+        else nodes.clear();
+        await Promise.resolve();
+        assert.equal(watched.size, 0);
+        assert.equal(reconciles, 1);
+        stop();
+        assert.ok(nodes.delete === Map.prototype.delete);
+        assert.ok(nodes.clear === Map.prototype.clear);
+      },
+    ),
+  ));
