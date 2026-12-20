@@ -186,6 +186,10 @@ export class NestedPreview {
     }
   }
 
+  get hasVisibleEntries() {
+    return this.entries.size > 0;
+  }
+
   sync() {
     if (this.closed || this.parent === this.board.view.file) return;
     this.parent = this.board.view.file;
@@ -262,6 +266,7 @@ export class NestedPreview {
       return;
     }
     const root = el.createDiv({cls: 'canvas-lod-child'});
+    root.dataset.cifEntry = card.id;
     root.addEventListener('dblclick', e => e.stopPropagation());
     const entry = {
       card,

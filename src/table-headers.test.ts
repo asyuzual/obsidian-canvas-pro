@@ -189,3 +189,33 @@ void test('ambiguous pasted blocks cannot borrow another copy’s headers', () =
   assert.deepEqual(editAll(table), []);
   assert.deepEqual(editAll(two.replace('One', 'changed')), []);
 });
+
+void test('removing a run of identical tables never lends its headers to a neighbor', () =>
+  check(
+    fc.property(
+      fc.array(fc.boolean(), {minLength: 1, maxLength: 18}),
+      fc.nat(),
+      fc.nat(),
+      (flags, a, b) => {
+        const headers = flags.map((column, i) => ({
+          line: 4 * i,
+          row: false,
+          column,
+        }));
+        const start = a % flags.length;
+        const count = 1 + (b % (flags.length - start));
+        const block = table + '\n\n';
+        const actual = edit(
+          block.repeat(flags.length),
+          {from: block.length * start, to: block.length * (start + count)},
+          headers,
+        );
+        const remaining = flags.slice();
+        remaining.splice(start, count);
+        assert.deepEqual(
+          actual,
+          remaining.map((column, i) => ({line: 4 * i, row: false, column})),
+        );
+      },
+    ),
+  ));

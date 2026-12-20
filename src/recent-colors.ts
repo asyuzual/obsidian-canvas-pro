@@ -2,6 +2,7 @@ import type {App} from 'obsidian';
 
 const key = 'canvas-lod:recent-colors';
 const limit = 6;
+const menus = new WeakMap<object, Set<() => void>>();
 
 // Keep native preset IDs intact so a theme change updates their appearance.
 export function isPreset(value: string) {
@@ -24,6 +25,15 @@ export class RecentColors {
     private readonly app: Pick<App, 'loadLocalStorage' | 'saveLocalStorage'>,
   ) {}
 
+  subscribe(refresh: () => void) {
+    let listeners = menus.get(this.app);
+    if (!listeners) menus.set(this.app, (listeners = new Set()));
+    listeners.add(refresh);
+    return () => {
+      listeners.delete(refresh);
+    };
+  }
+
   list(): string[] {
     const data: unknown = this.app.loadLocalStorage(key);
     const colors = new Set<string>();
@@ -44,5 +54,20 @@ export class RecentColors {
     if (previous[0] === color) return;
     const next = [color, ...previous.filter(c => c !== color)];
     this.app.saveLocalStorage(key, next.slice(0, limit));
+    menus.get(this.app)?.forEach(refresh => refresh());
   }
+}
+
+/** Native marquee selection can include the lines between selected cards.
+ * Require at least one card and reject stale or unknown objects by identity. */
+export function ownsColorTargets<T extends {id: string}>(
+  board: {nodes: ReadonlyMap<string, T>; edges?: ReadonlyMap<string, T>},
+  targets: readonly T[],
+) {
+  let hasCard = false;
+  for (const target of targets) {
+    if (board.nodes.get(target.id) === target) hasCard = true;
+    else if (board.edges?.get(target.id) !== target) return false;
+  }
+  return hasCard;
 }

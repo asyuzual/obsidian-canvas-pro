@@ -1,6 +1,6 @@
 import {detectCode, MAX_CODE, tokenizeCode} from './code-language';
 import {attempt} from './lifecycle';
-import {decorateFlowchart} from './mermaid';
+import {decorateFlowchart, flowchartSelector} from './mermaid';
 
 // Reading view: operate only on unlabelled, plain code inside a visible
 // card or a locked margin note. Preserve code.textContent for copy / export.
@@ -38,7 +38,7 @@ function paint(code: HTMLElement) {
   code.replaceChildren(body);
 }
 
-const chart = 'svg.pele-flowchart';
+const chart = flowchartSelector;
 
 // Share one visibility/DOM observer with code highlighting. Live Preview
 // handles its own code blocks, so only look for diagrams there.

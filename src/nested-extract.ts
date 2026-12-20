@@ -59,6 +59,7 @@ export function extractPlan(
   selected: ReadonlySet<string>,
   entry: CanvasFileData,
   sourcePath: string,
+  existing = false,
 ): {parent: CanvasData; child: CanvasData; crossing: number} {
   if (
     !Array.isArray(source.nodes) ||
@@ -78,7 +79,18 @@ export function extractPlan(
     if (!identifier(id) || used.has(id)) throw new Error('Invalid canvas ID');
     used.add(id);
   }
-  reserve(entry.id);
+  if (!existing) reserve(entry.id);
+  else if (
+    selected.has(entry.id) ||
+    !source.nodes.some(
+      n =>
+        n.id === entry.id &&
+        n.type === 'file' &&
+        n.file === entry.file &&
+        n.canvasLodChild === true,
+    )
+  )
+    throw Error('Child entrance changed');
   const {nodes, edges, ...metadata} = structuredClone(source);
   const portal = structuredClone(entry);
   const child: CanvasData = {nodes: [], edges: []};
@@ -96,7 +108,7 @@ export function extractPlan(
       parent.nodes.push(node);
       continue;
     }
-    if (!child.nodes.length) parent.nodes.push(portal);
+    if (!existing && !child.nodes.length) parent.nodes.push(portal);
     child.nodes.push(node);
     minX = Math.min(minX, node.x);
     minY = Math.min(minY, node.y);

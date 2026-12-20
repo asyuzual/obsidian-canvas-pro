@@ -205,3 +205,30 @@ void test('viewport fallback preserves zero zoom and skips stale or unsupported 
   assert.equal(restoreVisit(leaf.view, visit), true);
   assert.deepEqual(applied, [second.x, second.y, second.zoom]);
 });
+
+void test('independent return routes survive parent renames and arbitrary tab order', () =>
+  check(
+    fc.asyncProperty(
+      fc.array(fc.nat(100), {minLength: 1, maxLength: 8}),
+      async order => {
+        const parents = order.map((_, i) => canvas('parent' + i));
+        const child = canvas('shared');
+        const tabs = parents.map(parent => tab(parent, [child, ...parents]));
+        for (const {route, leaf} of tabs)
+          await route.navigate(leaf.view, child);
+        for (const [i, parent] of parents.entries())
+          parent.path = '新目录/' + i + '.canvas';
+        const indices = parents
+          .map((_, i) => i)
+          .sort((i, j) => order[i] - order[j]);
+        for (const i of indices) {
+          const {route, leaf, calls} = tabs[i];
+          const visit = route.parents[0];
+          assert.equal(visit.file, parents[i]);
+          await route.navigate(leaf.view, visit.file, visit);
+          assert.equal(calls[1].target, parents[i]);
+          assert.equal(route.parents.length, 0);
+        }
+      },
+    ),
+  ));

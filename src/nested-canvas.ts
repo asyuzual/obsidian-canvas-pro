@@ -1,8 +1,11 @@
+import {rehome} from './card-links';
+import {watchChildDrop} from './child-drop';
+import {appendCards} from './child-transfer';
 import {FuzzySuggestModal, Menu, Modal, Notice, TFile} from 'obsidian';
 import type {App, View} from 'obsidian';
 import type {CanvasData, CanvasFileData} from 'obsidian/canvas';
 import {label} from './language';
-import {Cleanup} from './lifecycle';
+import {attempt, Cleanup} from './lifecycle';
 import {
   entryFor,
   nestedHost,
@@ -111,7 +114,9 @@ function nameDialog(
 ) {
   const modal = new Modal(app);
   modal.setTitle(plan ? nestedCommands().extract : nestedCommands().create);
-  const form = modal.contentEl.createEl('form', {cls: 'canvas-lod-child-form'});
+  const form = modal.contentEl.createEl('form', {
+    cls: 'canvas-lod-child-form',
+  });
   if (plan) {
     const {child, crossing} = plan;
     form.createEl('p', {
@@ -230,6 +235,14 @@ class NestedCanvas {
       this.cleanup.add(() => this.preview.destroy());
       this.cleanup.add(() => nav.detach(c.view));
       this.sync();
+      const stop = attempt('child drag', () =>
+        watchChildDrop(
+          c,
+          () => this.preview.hasVisibleEntries,
+          card => this.execute(() => this.moveInto(card)),
+        ),
+      );
+      if (stop) this.cleanup.add(stop);
       if (c.cardMenuEl?.createEl)
         toolButton(
           c.cardMenuEl,
@@ -428,7 +441,9 @@ class NestedCanvas {
         `Remove the entry for ${data.file} and ${count(attached, 'attached edge')}? The child file will be kept.`,
       ),
     });
-    const buttons = modal.contentEl.createDiv({cls: 'modal-button-container'});
+    const buttons = modal.contentEl.createDiv({
+      cls: 'modal-button-container',
+    });
     buttons.createEl('button', {text: label('取消', 'Cancel')}).onclick = () =>
       modal.close();
     buttons.createEl('button', {
@@ -436,7 +451,9 @@ class NestedCanvas {
       cls: 'mod-warning',
     }).onclick = () => {
       modal.close();
-      this.execute(() => this.commit(file, before, {...before, nodes, edges}));
+      this.execute(async () => {
+        await this.commit(file, before, {...before, nodes, edges});
+      });
     };
     modal.open();
   }
@@ -502,12 +519,13 @@ class NestedCanvas {
               if (!portal || portal.type !== 'file')
                 throw new Error('Missing entry');
               portal.file = path;
-              await this.commit(file, before, plan.parent, {
+              const committed = await this.commit(file, before, plan.parent, {
                 entry,
                 path,
                 data,
                 current,
               });
+              if (committed) rehome(app, path, plan.child.nodes, source);
             } else {
               await createCheckedCanvas(app.vault, path, data);
               if (!current()) throw new Error('Source changed');
@@ -528,6 +546,126 @@ class NestedCanvas {
     );
   }
 
+  private async moveInto(card: NativeCard) {
+    const {c, app} = this;
+    const source = c.view.file;
+    const entry = entryFor(card);
+    if (!source || !entry || !this.safeToReplace(source))
+      throw Error('Unavailable source');
+    const path = entry.file;
+    const child = app.vault.getFileByPath(path);
+    if (
+      !child ||
+      child === source ||
+      child.extension.toLowerCase() !== 'canvas'
+    )
+      throw Error('Invalid destination');
+    const sourcePath = source.path;
+    const moving = selected(c, true);
+    if (!moving.length || moving.some(node => node === card || entryFor(node)))
+      throw Error('Cannot move entrances');
+    const ids = new Set(moving.map(node => node.id));
+    const current = () => {
+      if (
+        !this.ready(source) ||
+        source.path !== sourcePath ||
+        child.path !== path ||
+        app.vault.getAbstractFileByPath(path) !== child ||
+        c.nodes.get(card.id) !== card ||
+        entryFor(card)?.file !== path
+      )
+        return false;
+      const active = selected(c, true);
+      return (
+        active.length === moving.length &&
+        active.every(n => ids.has(n.id) && c.nodes.get(n.id) === n)
+      );
+    };
+    // An open child could write a pending edit back over the transferred data.
+    const open = () =>
+      app.workspace
+        .getLeavesOfType('canvas')
+        .some(leaf => (leaf.view as NestedBoard['view']).file === child);
+    if (open()) {
+      new Notice(
+        label(
+          '请先关闭目标子画布的标签页，再拖入卡片。',
+          'Close the destination canvas tab before moving cards into it.',
+        ),
+      );
+      return;
+    }
+    c.requestPushHistory.run();
+    if (!current()) throw Error('Selection changed');
+    const before = structuredClone(c.getData());
+    const plan = extractPlan(before, ids, entry, sourcePath, true);
+    const original = await app.vault.read(child);
+    const data = appendCards(original, plan.child);
+    let written = false;
+    const verify = async () => {
+      if (
+        (await app.vault.read(child)) !== data ||
+        child.path !== path ||
+        app.vault.getAbstractFileByPath(path) !== child
+      )
+        throw Error('Child changed');
+    };
+    try {
+      const committed = await this.commit(source, before, plan.parent, {
+        entry,
+        path,
+        data,
+        current,
+        write: async () => {
+          await app.vault.process(child, raw => {
+            if (raw !== original || open() || !current())
+              throw Error('Destination changed');
+            return data;
+          });
+          written = true;
+          await verify();
+          return verify;
+        },
+      });
+      if (!committed) return;
+      rehome(app, path, plan.child.nodes, sourcePath);
+      new Notice(label('已移入 ', 'Moved to ') + child.basename);
+    } catch (error) {
+      // Only undo the child append if the parent still contains every original.
+      // Leave both copies intact when another writer has changed either graph.
+      if (written) {
+        try {
+          if (
+            !this.ready(source) ||
+            !sameData(c.getData(), before) ||
+            !sameData(JSON.parse(await app.vault.read(source)), before)
+          )
+            throw Error('Check parent');
+          await app.vault.process(child, raw => {
+            if (
+              raw !== data ||
+              child.path !== path ||
+              open() ||
+              !this.ready(source) ||
+              !sameData(c.getData(), before)
+            )
+              throw Error('Check both files');
+            return original;
+          });
+        } catch {
+          new Notice(
+            label(
+              '请核对母画布与子画布，未自动删除任何副本。',
+              'Check both canvases. No copies were automatically removed.',
+            ),
+            10000,
+          );
+        }
+      }
+      throw error;
+    }
+  }
+
   private async commit(
     file: TFile,
     before: CanvasData,
@@ -537,6 +675,7 @@ class NestedCanvas {
       path: string;
       data: string;
       current(): boolean;
+      write?(): Promise<() => Promise<void>>;
     },
   ) {
     const {c, app} = this;
@@ -556,17 +695,15 @@ class NestedCanvas {
         ),
         10000,
       );
-      return;
+      return false;
     }
     let verifyChild: (() => Promise<void>) | undefined;
     if (child) {
       if (!child.current() || !sameData(c.getData(), before))
         throw new Error('Source changed');
-      verifyChild = await createCheckedCanvas(
-        app.vault,
-        child.path,
-        child.data,
-      );
+      verifyChild = child.write
+        ? await child.write()
+        : await createCheckedCanvas(app.vault, child.path, child.data);
       if (!child.current()) throw new Error('Source changed');
     }
     if (
@@ -605,6 +742,7 @@ class NestedCanvas {
     );
     if (this.ready(file))
       this.preview.refresh({nodes: child ? [child.entry] : []}, true);
+    return true;
   }
 
   // A competing edit or another failed import makes in-place recovery unsafe.

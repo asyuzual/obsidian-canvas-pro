@@ -42,13 +42,22 @@ void test('a redraw restores blank line spacing before the caret is measured', (
       attributeName: 'data-cif-row',
     } as unknown as MutationRecord);
   };
-  redraw();
-  flushEditorRows({} as HTMLElement);
-  assert.equal(gap, false);
-  flushEditorRows(root);
-  assert.ok(gap);
-  flushEditorRows(root);
-  assert.equal(calls, 2);
+  check(
+    fc.property(
+      fc.integer({min: 1, max: 16}),
+      fc.nat(6),
+      (count, unrelated) => {
+        const before = calls;
+        for (let i = 0; i < count; i++) redraw();
+        for (let i = 0; i < unrelated; i++) flushEditorRows({} as HTMLElement);
+        assert.equal(gap, false);
+        flushEditorRows(root);
+        assert.ok(gap);
+        flushEditorRows(root);
+        assert.equal(calls, before + 1);
+      },
+    ),
+  );
   stop();
   redraw();
   flushEditorRows(root);

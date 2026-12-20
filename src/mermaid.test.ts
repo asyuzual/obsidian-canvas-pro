@@ -2,7 +2,13 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import fc from 'fast-check';
 import {check} from './property';
-import {edgeTone, pastelTone, roundedDiamond} from './mermaid';
+import {
+  decorateFlowchart,
+  edgeTone,
+  fittedWidth,
+  pastelTone,
+  roundedDiamond,
+} from './mermaid';
 
 void test('pastel class colors keep their roles across different shapes', () => {
   assert.equal(pastelTone('rgb(220, 235, 255)'), 'blue');
@@ -87,3 +93,114 @@ void test('rounded decisions retain all four connection points and bounds', () =
   );
   assert.equal(roundedDiamond([]), undefined);
 });
+
+void test('contrasting accents and unsupported paints never collapse into a pastel fill', () =>
+  check(
+    fc.property(
+      fc.integer({min: 155, max: 215}),
+      fc.integer({min: 10, max: 255}),
+      fc.boolean(),
+      (n, x, reverse) => {
+        const fill = 'rgb(' + [n, n, 255].join(',') + ')';
+        const border = 'rgb(' + [0, 0, Math.max(x, 12)].join(',') + ')';
+        const red = 'rgb(' + [x, 0, 0].join(',') + ')';
+        assert.equal(pastelTone(fill, [border, '']), 'blue');
+        for (const accent of [red, 'none', 'var(--alert)', 'rgba(0,0,0,0.5)']) {
+          assert.equal(
+            pastelTone(fill, reverse ? [accent, border] : [border, accent]),
+            undefined,
+          );
+        }
+      },
+    ),
+  ));
+
+void test('single-line labels keep their gutters without stretching short text', () =>
+  check(
+    fc.property(
+      fc.integer({min: 17, max: 10000}),
+      fc.nat(20000),
+      (width, text) => {
+        const fit = fittedWidth(width, text);
+        assert.equal(fit ?? text, Math.min(text, width - 16));
+        if (fit !== undefined) assert.ok(fit > 0 && fit < text);
+      },
+    ),
+  ));
+
+void test('edge colors agree with exhaustive parsing even for overlapping IDs', () => {
+  const id = fc
+    .array(fc.constantFrom('a', 'b', '_'), {minLength: 1, maxLength: 5})
+    .map(chars => chars.join(''));
+  check(
+    fc.property(
+      fc.array(id, {maxLength: 12}),
+      id,
+      id,
+      fc.nat(),
+      (others, from, to, i) => {
+        const ids = new Map(
+          [...others, from, to].map((key, j) => [
+            key,
+            j % 3 === 0 ? '' : String(j),
+          ]),
+        );
+        const pair = from + '_' + to;
+        const candidates = [];
+        for (const a of ids.keys())
+          for (const [b, tone] of ids)
+            if (a + '_' + b === pair) candidates.push(tone);
+        assert.equal(
+          edgeTone('L_' + pair + '_' + i, ids),
+          candidates.length === 1 ? candidates[0] || undefined : undefined,
+        );
+      },
+    ),
+  );
+});
+
+void test('unloading restores fitted SVG labels without reverting later host changes', () =>
+  check(
+    fc.property(
+      fc.integer({min: 60, max: 700}),
+      fc.nat(1000),
+      fc.boolean(),
+      fc.boolean(),
+      (width, measured, external, wrap) => {
+        const attrs = new Map<string, string>();
+        const label = {
+          childElementCount: wrap ? 2 : 0,
+          textContent: 'ThreadPoolExecutor.CallerRunsPolicy',
+          getComputedTextLength: () => measured,
+          hasAttribute: (key: string) => attrs.has(key),
+          getAttribute: (key: string) => attrs.get(key) ?? null,
+          setAttribute: (key: string, value: string) => attrs.set(key, value),
+          removeAttribute: (key: string) => attrs.delete(key),
+        };
+        const rect = {getAttribute: () => String(width)};
+        const node = {
+          classList: {contains: (name: string) => name === 'pele-shape-rect'},
+          dataset: {id: 'a'},
+          querySelector: (selector: string) =>
+            selector.includes('text.')
+              ? label
+              : selector === 'rect'
+                ? rect
+                : null,
+        };
+        const svg = {
+          querySelectorAll: (selector: string) =>
+            selector === '.pele-node' ? [node] : [],
+        };
+        const undo = decorateFlowchart(svg as unknown as Element);
+        assert.equal(
+          attrs.get('textLength'),
+          !wrap && measured > width - 16 ? String(width - 16) : undefined,
+        );
+        if (external) attrs.set('textLength', '999');
+        undo();
+        undo();
+        assert.deepEqual([...attrs], external ? [['textLength', '999']] : []);
+      },
+    ),
+  ));

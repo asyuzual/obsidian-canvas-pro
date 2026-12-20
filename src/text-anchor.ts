@@ -215,14 +215,15 @@ export function locateText(text: string, anchor: Quote): number | undefined {
   if (!quote || !distinguished(anchor, prefix.length, suffix.length)) return;
   // Complete contexts are precisely the candidates with the maximum score.
   // Check overlapping occurrences too. A tie must remain ambiguous.
-  if (anchor.guard || quote.length <= 4) {
-    const block = prefix + quote + suffix;
-    const first = text.indexOf(block);
-    if (first >= 0)
-      return text.indexOf(block, first + 1) < 0
-        ? first + prefix.length
-        : undefined;
-  }
+  // Legacy comments lack context. Every occurrence ties, regardless of
+  // quote length, so the second match already proves ambiguity.
+  const block = prefix + quote + suffix;
+  const first = text.indexOf(block);
+  if (first >= 0)
+    return text.indexOf(block, first + 1) < 0
+      ? first + prefix.length
+      : undefined;
+  if (!prefix && !suffix) return;
   let best: number | undefined;
   let score = -1;
   for (const pos of occurrences(text, anchor.quote)) {

@@ -415,3 +415,54 @@ void test('preserve a later menu wrapper and skip a locked host', () => {
   assert.equal(install(), undefined);
   assert.equal(new Popup().setParentElement(button).titles.length, 3);
 });
+
+void test('reversal preserves labels committed by history and rejects stale endpoints', () =>
+  check(
+    fc.property(
+      fc.string(),
+      fc.constantFrom('label', 'lock', 'replace'),
+      (label, action) => {
+        const {board, edge, calls} = fixture();
+        board.requestPushHistory.run = () => {
+          if (calls.length) return;
+          calls.push('history');
+          if (action === 'lock') board.readonly = true;
+          if (action === 'replace') board.edges.set(edge.id, {...edge});
+          if (action === 'label') edge.setData({...edge.getData(), label});
+        };
+        assert.equal(reverseArrow(board, edge), action === 'label');
+        assert.equal(
+          edge.getData().label,
+          action === 'label' ? label : 'Context',
+        );
+        assert.equal(calls.includes('save'), action === 'label');
+      },
+    ),
+  ));
+
+void test('a direction menu never applies to a replaced selection or a disposed session', () =>
+  check(
+    fc.property(
+      fc.array(
+        fc.constantFrom('lock', 'detach', 'clear', 'replace', 'dispose'),
+        {minLength: 1},
+      ),
+      steps => {
+        const {board, edge, calls, button, Popup, install} = directionFixture();
+        const menus = install()!;
+        const dispose = menus.mount(board)!;
+        const popup = new Popup().setParentElement(button);
+        assert.ok(popup.click);
+        for (const step of steps) {
+          if (step === 'lock') board.readonly = true;
+          if (step === 'detach') board.wrapperEl.isConnected = false;
+          if (step === 'clear') board.selection.clear();
+          if (step === 'replace') board.edges.set(edge.id, {...edge});
+          if (step === 'dispose') dispose();
+          popup.click();
+        }
+        menus.destroy();
+        assert.deepEqual(calls, []);
+      },
+    ),
+  ));

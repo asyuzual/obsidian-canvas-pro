@@ -1,3 +1,5 @@
+import {appendCards} from './child-transfer';
+import {assignIdentity, identity} from './card-link-data';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import fc from 'fast-check';
@@ -201,3 +203,57 @@ void test('empty or stale selections, corrupt graphs and conflicting metadata fa
   }
   assert.deepEqual(source, fixture());
 });
+
+void test('dropping on an existing child preserves its position, prior cards, IDs, notes, ink and crossing edges', () =>
+  check(
+    fc.property(fc.uuid(), fc.integer(), fc.integer(), (id, x, y) => {
+      const board = fixture();
+      board.nodes.push({...entry, x, y});
+      board.nodes[1] = assignIdentity(board.nodes[1], id);
+      const snapshot = structuredClone(board);
+      const {parent, child} = extractPlan(
+        board,
+        new Set(['t', 'f']),
+        entry,
+        path,
+        true,
+      );
+      assert.deepEqual(board, snapshot);
+      assert.deepEqual(parent.nodes.at(-1), {...entry, x, y});
+      assert.equal(parent.nodes.filter(n => n.id === entry.id).length, 1);
+      assert.ok(parent.edges.some(e => e.fromNode === entry.id));
+      assert.ok(parent.edges.some(e => e.toNode === entry.id));
+      const existing = {
+        ...box,
+        x,
+        y,
+        id: 'resident',
+        type: 'text',
+        text: 'keep me',
+      };
+      const raw = JSON.stringify({
+        nodes: [existing],
+        edges: [],
+        extension: 42,
+      });
+      const merged = JSON.parse(appendCards(raw, child)) as CanvasData;
+      assert.equal(merged.extension, 42);
+      assert.deepEqual(merged.nodes[0], existing);
+      assert.equal(identity(merged.nodes[1]), id);
+      assert.ok(merged.nodes[1].x > existing.x + existing.width);
+      assert.equal(merged.nodes[2].x - merged.nodes[1].x, 400);
+      assert.deepEqual(
+        merged.nodes[1].canvasLodMarginNotes,
+        board.nodes[1].canvasLodMarginNotes,
+      );
+      assert.deepEqual(
+        merged.nodes[1].canvasLodInk,
+        board.nodes[1].canvasLodInk,
+      );
+      assert.deepEqual(merged.edges, child.edges);
+      assert.throws(() => appendCards(JSON.stringify(merged), child));
+      assert.throws(() =>
+        extractPlan(board, new Set(['entry']), entry, path, true),
+      );
+    }),
+  ));

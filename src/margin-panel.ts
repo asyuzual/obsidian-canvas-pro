@@ -1,3 +1,4 @@
+import {recovery} from './comment-recovery';
 import {Menu, Notice, Scope, type App} from 'obsidian';
 import {label} from './language';
 import {attempt} from './lifecycle';
@@ -158,6 +159,17 @@ export function installMarginPanel(board: TextBoard, app?: App) {
     listFilter = undefined;
     view.detail(() => list());
     const locked = board.readonly;
+    const backup =
+      app &&
+      recovery(app, {
+        card: source.id,
+        path: (file as {path?: string} | undefined)?.path ?? source.id,
+        quote: note.quote,
+      });
+    const clearDraft = () =>
+      attempt('clear recovered comment', () => backup?.clear());
+    const retain = (text: string) =>
+      attempt('recover comment', () => backup?.save(text));
     const writer = marginWriter(
       board,
       source.id,
@@ -211,6 +223,7 @@ export function installMarginPanel(board: TextBoard, app?: App) {
                 .onClick(() => {
                   if (signal.aborted) return;
                   if (!writer.remove()) return void failed();
+                  clearDraft();
                   dispose();
                   list();
                 }),
@@ -242,7 +255,10 @@ export function installMarginPanel(board: TextBoard, app?: App) {
       cancelSave();
     });
     discard.addEventListener('focus', cancelSave);
-    discard.addEventListener('click', finish);
+    discard.addEventListener('click', () => {
+      clearDraft();
+      finish();
+    });
 
     function failed() {
       warning.hidden = false;
@@ -252,7 +268,12 @@ export function installMarginPanel(board: TextBoard, app?: App) {
       cancelSave();
       if (composing()) return false;
       const text = attempt('read margin draft', () => input.read());
-      if (typeof text !== 'string' || !writer.save(text)) return failed();
+      if (typeof text !== 'string') return failed();
+      if (!writer.save(text)) {
+        retain(text);
+        return failed();
+      }
+      clearDraft();
       warning.hidden = true;
       if (more) more.hidden = !writer.exists;
       return true;
@@ -293,7 +314,15 @@ export function installMarginPanel(board: TextBoard, app?: App) {
           return false;
         }
         const draft = attempt('read margin draft', () => input.read());
-        new Notice(failure + (draft ? '\n\n' + draft : ''), 0);
+        if (typeof draft === 'string' && retain(draft)) {
+          new Notice(
+            label(
+              '评论草稿已保存在本机。请使用“恢复评论草稿”命令。',
+              'Draft saved locally. Run “Recover comment drafts” to access it.',
+            ),
+            10000,
+          );
+        } else new Notice(failure + (draft ? '\n\n' + draft : ''), 0);
       }
       dispose();
       return true;

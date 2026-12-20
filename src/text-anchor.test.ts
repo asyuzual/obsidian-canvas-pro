@@ -241,3 +241,45 @@ void test('normalized UTF-16 ranges map back to the correct DOM run and offsets'
     ),
   );
 });
+
+void test('context-free quotes require exactly one occurrence, including overlaps', () =>
+  check(
+    fc.property(
+      word,
+      fc.array(word, {maxLength: 6}),
+      fc.integer({min: 0, max: 5}),
+      fc.nat(),
+      (quote, pieces, count, offset) => {
+        const text = pieces.join(quote) + quote.repeat(count);
+        const matches = [];
+        for (let i = 0; i <= text.length - quote.length; i++) {
+          if (text.startsWith(quote, i)) matches.push(i);
+        }
+        assert.equal(
+          locateText(text, {quote, offset, prefix: '', suffix: ''}),
+          matches.length === 1 ? matches[0] : undefined,
+        );
+      },
+    ),
+  ));
+
+void test('a complete context outranks any number of partial matches but not another complete copy', () =>
+  check(
+    fc.property(
+      word,
+      fc.nat(48),
+      fc.nat(48),
+      fc.boolean(),
+      (q, left, right, tie) => {
+        const block = '【' + q + '】';
+        const anchor = describeQuote(block, 1, 1 + q.length);
+        const prefix = ('【' + q + '!').repeat(left);
+        const suffix = ('!' + q + '】').repeat(right);
+        const body = prefix + block + suffix + (tie ? block : '');
+        assert.equal(
+          locateText(body, anchor),
+          tie ? undefined : prefix.length + 1,
+        );
+      },
+    ),
+  ));

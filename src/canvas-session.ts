@@ -1,3 +1,4 @@
+import {installCloneGuard} from './card-links';
 import type {App, FileView, View} from 'obsidian';
 import {CanvasDrawings, supportsDrawing} from './canvas-drawing';
 import {CanvasInk, supportsInk} from './canvas-ink';
@@ -66,6 +67,9 @@ export class CanvasSession extends Features {
   ) {
     super();
     const {canvas, layer} = host;
+    this.mount(label('卡片链接副本', 'Card link copies'), () =>
+      installCloneGuard(canvas),
+    );
     this.mount(label('等比缩放', 'Zoom'), () =>
       isNativeCanvas(canvas) ? keepNativeContent(canvas) : null,
     );

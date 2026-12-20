@@ -1,3 +1,4 @@
+import {canLink, copyLink} from './card-links';
 import {Notice, setTooltip, View} from 'obsidian';
 import {hasNativeControls, iconButton} from './tool-button';
 import type {EventRef, Menu, Plugin} from 'obsidian';
@@ -187,6 +188,17 @@ export function registerCardActions(
         canCopyCards(c) ? label('复制卡片', 'Copy card') : undefined,
       icon: 'copy',
       run: copyCards,
+    },
+    {
+      id: 'copy-card-link',
+      name: label('复制卡片链接', 'Copy link to card'),
+      title: (c: unknown) =>
+        canLink(c) ? label('复制卡片链接', 'Copy link to card') : undefined,
+      icon: 'link',
+      run: (c: unknown) => {
+        void copyLink(plugin.app, c);
+        return true;
+      },
     },
     {
       id: 'duplicate-cards',

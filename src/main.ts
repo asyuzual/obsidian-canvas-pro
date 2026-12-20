@@ -1,3 +1,5 @@
+import {RecoveryModal} from './comment-recovery-modal';
+import {registerLinks} from './card-links';
 import {label, setReleaseLanguage} from './language';
 import {Menu, Modal, Notice, Plugin, apiVersion, getLanguage} from 'obsidian';
 import type {Command, View} from 'obsidian';
@@ -31,7 +33,9 @@ let cachedBaseFontPx: number | undefined;
  */
 function baseFontPx(): number {
   if (cachedBaseFontPx === undefined) {
-    const probe = activeDocument.body.createDiv({cls: 'canvas-lod-font-probe'});
+    const probe = activeDocument.body.createDiv({
+      cls: 'canvas-lod-font-probe',
+    });
     try {
       cachedBaseFontPx =
         parseFloat(probe.win.getComputedStyle(probe).fontSize) || 16;
@@ -180,6 +184,12 @@ export default class CanvasLodPlugin extends Plugin {
     this.stopped = false;
     if (BILINGUAL_RELEASE)
       setReleaseLanguage(attempt('language', () => getLanguage()) ?? 'en');
+    attempt('card links', () => registerLinks(this, this.nav));
+    this.addCommand({
+      id: 'recover-comments',
+      name: label('恢复评论草稿', 'Recover comment drafts'),
+      callback: () => new RecoveryModal(this.app).open(),
+    });
     void this.memory.load();
     void this.loadEditorExtensions();
     this.directions = attempt('line direction menu', () =>
@@ -401,7 +411,9 @@ export default class CanvasLodPlugin extends Plugin {
       cls: 'canvas-lod-probe-report',
       text,
     });
-    const controls = modal.contentEl.createDiv({cls: 'modal-button-container'});
+    const controls = modal.contentEl.createDiv({
+      cls: 'modal-button-container',
+    });
     const copy = controls.createEl('button', {
       cls: 'mod-cta',
       text: label('复制报告', 'Copy report'),

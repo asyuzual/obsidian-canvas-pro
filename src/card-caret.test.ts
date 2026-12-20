@@ -232,8 +232,12 @@ void test('a pending measure cannot restore a removed caret', t => {
   const request = e.requests.pop()!;
   const marker = request.read();
   e.plugin.destroy!();
-  request.write(marker);
-  assert.ok(!e.mounted() && !e.painted());
+  check(
+    fc.property(fc.integer({min: 1, max: 8}), count => {
+      for (let i = 0; i < count; i++) request.write(marker);
+      assert.ok(!e.mounted() && !e.painted());
+    }),
+  );
 });
 
 void test('late card attachment wakes a focused editor and handles zoom and IME', t => {

@@ -94,3 +94,39 @@ void test('malformed anchors and empty selections fail closed', () => {
   ])
     assert.equal(marginAnchor('a ', from, to), undefined);
 });
+
+void test('formatting, UTF-16 offsets and a reload preserve the selected duplicate', () =>
+  check(
+    fc.property(
+      fc.array(fc.constantFrom('词', 'ü', '🪴', 'β'), {
+        minLength: 1,
+        maxLength: 14,
+      }),
+      fc.nat(24),
+      fc.boolean(),
+      (glyphs, n, last) => {
+        const word = glyphs.join('');
+        const md = '先 **' + word + '** 输入\n\n- 后 ==' + word + '== 输出';
+        const mark = selected(
+          md,
+          word,
+          last ? md.lastIndexOf(word) : md.indexOf(word),
+        );
+        const head = '🎈'.repeat(n);
+        const body = head + '先' + word + '输入后' + word + '输出';
+        const start = last ? body.lastIndexOf(word) : body.indexOf(word);
+        assert.deepEqual(locateMargin(body, structuredClone(mark)), [
+          start,
+          start + word.length,
+        ]);
+        assert.equal(
+          locateMargin(
+            head +
+              (last ? '先' + word + '输入后输出' : '先输入后' + word + '输出'),
+            mark,
+          ),
+          undefined,
+        );
+      },
+    ),
+  ));

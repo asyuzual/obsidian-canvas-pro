@@ -222,3 +222,26 @@ void test('sticky styling follows only tagged text nodes and survives hide, rest
       assert.deepEqual(snapshot(), tagged);
     }),
   ));
+
+void test('border changes preserve the latest card data and reject stale selections after a flush', () =>
+  check(
+    fc.property(selections, fc.string(), fc.boolean(), (flags, text, stale) => {
+      const {canvas, cards, calls} = fixture(flags);
+      const dispose = installCardBorders(canvas)!;
+      const fresh = {...cards[0].getData(), text};
+      canvas.requestPushHistory.run = () => {
+        if (!calls.length) {
+          cards[0].setData(fresh);
+          if (stale) canvas.selection.clear();
+        }
+        return calls.push('flush');
+      };
+      try {
+        assert.equal(toggleCardBorders(canvas), !stale);
+        assert.equal(calls.includes('save'), !stale);
+        assert.equal(Reflect.get(cards[0].getData(), 'text'), text);
+      } finally {
+        dispose();
+      }
+    }),
+  ));

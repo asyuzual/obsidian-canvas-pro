@@ -723,3 +723,51 @@ void test('replacing a history entry during verification disarms history rollbac
   await assert.rejects(replaceParent(edit, before, after), /Missing child/);
   assert.equal(history.data[0], peer);
 });
+
+void test('pin actions merge fresh metadata and abort on a lock or selection change during flush', () =>
+  check(
+    fc.property(
+      fc.string(),
+      fc.constantFrom('label', 'lock', 'selection'),
+      (suffix, action) => {
+        const {board, group, selection, steps} = host();
+        const command = pinSelection(board)!;
+        const data = group.getData();
+        if (data.type !== 'group') assert.fail('expected group');
+        const fresh = {...data, label: 'Group ' + suffix};
+        board.requestPushHistory.run = () => {
+          if (steps.length) return;
+          steps.push('flush');
+          group.setData(fresh);
+          if (action === 'lock') board.readonly = true;
+          if (action === 'selection') selection.clear();
+        };
+        command.run();
+        assert.deepEqual(
+          group.getData(),
+          action === 'label' ? {...fresh, canvasLodPreview: true} : fresh,
+        );
+        assert.equal(steps.includes('save'), action === 'label');
+      },
+    ),
+  ));
+
+void test('a child title cannot inject a path, heading or block reference', () =>
+  check(
+    fc.property(
+      fc.nat(),
+      fc.constantFrom('/', '\\', ':', '#', '^', '[', ']', '\n', '\0'),
+      fc.nat(),
+      (a, separator, b) => {
+        const name = '笔记' + a;
+        assert.equal(
+          childPath('目录/A.canvas', name),
+          '目录/' + name + '.canvas',
+        );
+        assert.equal(
+          childPath('目录/A.canvas', name + separator + b),
+          undefined,
+        );
+      },
+    ),
+  ));

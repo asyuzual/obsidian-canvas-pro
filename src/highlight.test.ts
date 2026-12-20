@@ -250,3 +250,20 @@ void test('a native table cell toggles text reversibly or rejects unsafe delimit
       },
     ),
   ));
+
+void test('highlight toggles leave inline equality operators intact across fence widths', () =>
+  check(
+    fc.property(
+      fc.integer({min: 1, max: 12}),
+      fc.nat(),
+      fc.nat(),
+      (ticks, a, b) => {
+        const fence = String.fromCharCode(96).repeat(ticks);
+        const code = fence + 'x' + a + ' == y' + b + fence;
+        const line = code + ' 表示相等';
+        assert.equal(toggle(line, 'x' + a), undefined);
+        assert.equal(toggle(line, '相等'), code + ' 表示==相等==');
+        assert.equal(toggle(code + ' 表示==相等==', '相等'), line);
+      },
+    ),
+  ));

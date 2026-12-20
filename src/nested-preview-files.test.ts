@@ -100,3 +100,42 @@ void test('only the latest file revision reaches remaining pins after a render i
       },
     ),
   ));
+
+void test('a burst of file edits in any completion order cannot repaint detached or obsolete rows', () =>
+  check(
+    fc.asyncProperty(
+      fc.array(fc.integer(), {minLength: 2, maxLength: 12}),
+      fc.array(fc.boolean(), {minLength: 1, maxLength: 10}),
+      async (order, keep) => {
+        const resolve: Array<(v: number) => void> = [];
+        const files = new PreviewFiles<number>(
+          () => new Promise(done => resolve.push(done)),
+        );
+        const paints = keep.map(() => [] as number[]);
+        const stop = paints.map(values =>
+          files.watch('a', false, value => values.push(value!)),
+        );
+        await Promise.resolve();
+        for (let i = 1; i < order.length; i++) {
+          files.invalidate('a');
+          files.invalidate('a');
+          await Promise.resolve();
+        }
+        assert.equal(resolve.length, order.length);
+        keep.forEach((live, i) => {
+          if (!live) stop[i]();
+        });
+        const indices = order
+          .map((_, i) => i)
+          .sort((a, b) => order[a] - order[b]);
+        for (const index of indices) {
+          resolve[index](index);
+          await Promise.resolve();
+        }
+        assert.deepEqual(
+          paints,
+          keep.map(live => (live ? [order.length - 1] : [])),
+        );
+      },
+    ),
+  ));

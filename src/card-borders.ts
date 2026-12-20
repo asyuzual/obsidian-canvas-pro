@@ -108,11 +108,18 @@ export function willHideBorders(value: unknown) {
 }
 
 export function toggleCardBorders(value: unknown) {
-  const cards: Change[] = [];
-  const target = selection(value, cards);
+  const target = selection(value);
   if (!target) return false;
   const {canvas, hide} = target;
+  const selected = new Set(canvas.selection);
   canvas.requestPushHistory.run();
+  const cards: Change[] = [];
+  if (
+    canvas.selection.size !== selected.size ||
+    [...selected].some(card => !canvas.selection.has(card)) ||
+    selection(value, cards)?.hide !== hide
+  )
+    return false;
   const changed: Change[] = [];
   try {
     for (const entry of cards) {

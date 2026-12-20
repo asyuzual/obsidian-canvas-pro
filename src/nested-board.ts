@@ -75,11 +75,11 @@ export function pinSelection(c: NestedBoard) {
 /** A badge belongs to one card, even with a different active selection. */
 export function unpinCard(c: NestedBoard, card: NativeCard) {
   if (!writable(c) || card.isEditing || c.nodes.get(card.id) !== card) return;
-  const change = pinChange(c, [card]);
+  const change = pinChange(c, [card], true);
   return change?.pin === false ? change : undefined;
 }
 
-function pinChange(c: NestedBoard, cards: NativeCard[]) {
+function pinSnapshot(cards: NativeCard[]) {
   if (!cards.length) return;
   const changes = cards.map(card => ({card, data: card.getData()}));
   if (
@@ -96,11 +96,33 @@ function pinChange(c: NestedBoard, cards: NativeCard[]) {
   )
     return;
   const pin = changes.some(({data}) => data.canvasLodPreview !== true);
+  return {pin, changes};
+}
+
+function pinChange(c: NestedBoard, cards: NativeCard[], badge = false) {
+  const pin = pinSnapshot(cards)?.pin;
+  if (pin === undefined) return;
+  const file = c.view.file;
   return {
     pin,
     nodes: cards,
     run: () => {
       c.requestPushHistory.run();
+      if (c.view.file !== file || !writable(c)) return;
+      const current = badge ? cards : selected(c);
+      if (
+        current.length !== cards.length ||
+        current.some(
+          (card, i) =>
+            card !== cards[i] ||
+            card.isEditing ||
+            c.nodes.get(card.id) !== card,
+        )
+      )
+        return;
+      const snapshot = pinSnapshot(current);
+      if (!snapshot || snapshot.pin !== pin) return;
+      const {changes} = snapshot;
       const touched: typeof changes = [];
       try {
         for (const {card, data} of changes) {

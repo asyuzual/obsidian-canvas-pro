@@ -151,3 +151,20 @@ void test('offsets always form ordered, nonoverlapping, nonempty spans', () =>
       },
     ),
   ));
+
+void test('spaces and line endings never change detection of the supported examples', () =>
+  check(
+    fc.property(
+      fc.constantFrom(...Object.entries(snippets)),
+      fc.nat(12),
+      fc.constantFrom('\n', '\r\n'),
+      ([language, source], n, eol) => {
+        const text =
+          source
+            .split('\n')
+            .map(line => ' '.repeat(n) + line)
+            .join(eol) + eol;
+        assert.equal(detectCode(text), language);
+      },
+    ),
+  ));

@@ -32,7 +32,7 @@ export function childPath(parent: string, input: string) {
   return parent.slice(0, parent.lastIndexOf('/') + 1) + name + '.canvas';
 }
 
-function parseCanvas(raw: string): CanvasData {
+export function parseCanvas(raw: string): CanvasData {
   const data = JSON.parse(raw.trim() || '{}') as CanvasData;
   if (
     !data ||
@@ -244,6 +244,8 @@ export async function replaceParent(
   if (!edit.current() || !sameData(edit.read(), before))
     throw new Error('Canvas changed');
   edit.begin?.();
+  if (!edit.current() || !sameData(edit.read(), before))
+    throw Error('Canvas changed during history flush');
   let written: CanvasData | undefined;
   try {
     edit.replace(structuredClone(after));

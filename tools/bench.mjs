@@ -16,6 +16,7 @@ async function load(directory) {
       contents: [
         'ink-layer',
         'text-anchor',
+        'margin-anchor',
         'recall-items',
         'nested-preview-files',
         'table-headers',
@@ -268,6 +269,29 @@ for (const size of [10, 1000, 10000]) {
     reset();
     return {reset, run: () => history([], empty, restored, restore, true)};
   });
+}
+
+// Unanchored comments from older canvases must not pick a random copy.
+for (const copies of [1, 16, 2000]) {
+  if (!versions.every(api => api.locateMargin)) break;
+  const quote = 'Thread';
+  const source = 'Thread.sleep();\n'.repeat(copies);
+  const bare = {quote, id: 'legacy', text: 'comment'};
+  measure('legacy comment matches ' + copies, 250, api => ({
+    run: () => Array.from({length: 250}, () => api.locateMargin(source, bare)),
+  }));
+}
+
+// A once-unique highlight may later reappear in pasted source code.
+for (const copies of [1, 2000]) {
+  const initial = 'while (ready) Thread.yield();';
+  const at = initial.indexOf('Thread');
+  const selected = versions[0].describeQuote(initial, at, at + 6);
+  const source = 'Thread.sleep();\n'.repeat(copies) + initial;
+  measure('ink anchor after paste ' + copies, 250, api => ({
+    run: () =>
+      Array.from({length: 250}, () => api.locateText(source, selected)),
+  }));
 }
 
 const paragraphs = Array.from(

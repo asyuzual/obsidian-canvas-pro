@@ -270,3 +270,65 @@ large = z.FP("large", z.Float64())
 counterexample("positive width can collapse at large canvas coordinates",
                large == z.FPVal(2 ** 60, z.Float64()),
                z.fpEQ(large, z.fpAdd(z.RNE(), large, z.FPVal(40, z.Float64()))))
+
+# Recent colors. The input is an already normalized list of at most six
+# pairwise distinct entries. -1 encodes a vacant slot. A seventh color value
+# suffices to represent any fresh choice by equality alone.
+n, chosen = z.Ints("palette_size chosen")
+colors = [z.Int("slot_%d" % i) for i in range(6)]
+valid = [0 <= n, n <= 6, chosen >= 0]
+for i, color in enumerate(colors):
+    valid.append(z.If(i < n, color >= 0, color == -1))
+    for earlier in colors[:i]:
+        valid.append(z.Implies(i < n, earlier != color))
+# Prepend the selection. Once its former position has been skipped,
+# the remaining colors stay at their previous indices.
+recent = [chosen]
+for i in range(1, 6):
+    seen = z.Or(*[x == chosen for x in colors[:i]])
+    recent.append(z.If(seen, colors[i], colors[i-1]))
+live = z.Sum([z.If(x >= 0, 1, 0) for x in recent])
+present = z.Or(*[x == chosen for x in colors])
+prove("recent palette keeps capacity and has no holes", valid,
+      z.And(live == z.If(present, n, minimum(6, n+1)),
+            *[z.Or(recent[i] >= 0, recent[i+1] == -1) for i in range(5)]))
+prove("recent palette never duplicates a live color", valid,
+      z.And(*[z.Or(a < 0, a != b) for i, a in enumerate(recent)
+              for b in recent[:i]]))
+# Each former rank is unchanged if the picked item used to precede it.
+for i, color in enumerate(colors):
+    earlier = z.Or(*[x == chosen for x in colors[:i]])
+    shifted = recent[i+1] == color if i < 5 else z.Not(
+        z.Or(*[x == color for x in recent]))
+    prove("stable palette rank %d" % i, valid + [i < n, color != chosen],
+          z.If(earlier, recent[i] == color, shifted))
+
+# A card's text can change synchronously as the host flushes history.
+# The array models a record with independent fields and immutable snapshots.
+body, flag, new_body, new_flag = z.Ints("body flag new_body new_flag")
+after_flush = z.Store(state, body, new_body)
+stale_write = z.Store(state, flag, new_flag)
+counterexample("pre-flush merge discards a newly committed field",
+               body != flag, z.Select(stale_write, body) != new_body)
+prove("post-flush merge preserves every unrelated field",
+      [body != flag],
+      z.Select(z.Store(after_flush, flag, new_flag), body) == new_body)
+
+# SVG text measurements use one viewBox coordinate system.
+width, measured = z.Reals("rect_width measured_text")
+fitted = minimum(measured, width-16)
+prove("a fitted label has eight units per side and never grows",
+      [width > 16, measured > 0],
+      z.And(fitted > 0, fitted <= measured, (width-fitted)/2 >= 8))
+counterexample("larger fonts can overflow a fixed rectangle",
+               width == 613, measured == 576,
+               measured <= width, measured * 109 > width * 100)
+
+# With no guard, any complete context beats every partial match.
+# A pair of maximum-score occurrences is sufficient to reject a location.
+prove("a partial context cannot beat a complete one",
+      [left <= L, right <= R, z.Or(left < L, right < R)],
+      left + right < L + R)
+counterexample("non-overlapping search misses a tied comment",
+               z.IndexOf(z.StringVal("aaa"), z.StringVal("aa"), 1) == 1,
+               z.IndexOf(z.StringVal("aaa"), z.StringVal("aa"), 2) == -1)

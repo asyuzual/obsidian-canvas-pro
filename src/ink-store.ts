@@ -528,6 +528,7 @@ export class InkStore {
   private bind(updates: Bindings, peers?: InkStore[]) {
     const c = this.canvas;
     const changed = new Map<string, Migrations>();
+    const file = c.view.file;
     if (c.readonly || typeof c.history.replace !== 'function') return changed;
     for (const [id, matches] of updates) {
       if (
@@ -543,9 +544,16 @@ export class InkStore {
       attempt('legacy ink card', () => {
         const node = c.nodes.get(id);
         if (!writable(node) || node.isEditing) return;
+        if (!changed.size) c.requestPushHistory.run();
+        if (
+          c.readonly ||
+          c.view.file !== file ||
+          c.nodes.get(id) !== node ||
+          node.isEditing
+        )
+          return;
         const next = withLegacyAnchors(node.getData(), matches);
         if (!next) return;
-        if (!changed.size) c.requestPushHistory.run();
         this.mirrored = undefined;
         node.setData(next);
         changed.set(id, matches);
@@ -564,10 +572,26 @@ export class InkStore {
     const c = this.canvas;
     const node = id === undefined ? undefined : c.nodes.get(id);
     if (id !== undefined && !writable(node)) return false;
-    const next = edit(node ? node.getData() : c.data, edits);
-    if (!next) return false;
+    // Flushing native history may commit newer Markdown or replace a card.
+    // Merge against the post-flush data, never against a stale snapshot.
+    const file = c.view.file;
     c.requestPushHistory.run();
-    if (!c.history.data.length) c.pushHistory(c.getData());
+    const prepare = () => {
+      if (
+        c.readonly ||
+        c.view.file !== file ||
+        (id !== undefined && c.nodes.get(id) !== node)
+      )
+        return;
+      return edit(node ? node.getData() : c.data, edits);
+    };
+    let next = prepare();
+    if (!next) return false;
+    if (!c.history.data.length) {
+      c.pushHistory(c.getData());
+      next = prepare();
+      if (!next) return false;
+    }
     if (node) node.setData(next);
     else c.data = next;
     this.invalidate(id);

@@ -1,9 +1,9 @@
 import {type App, setIcon, setTooltip} from 'obsidian';
 import {label} from './language';
 import {attempt, Cleanup} from './lifecycle';
-import {isPreset, RecentColors} from './recent-colors';
+import {isPreset, ownsColorTargets, RecentColors} from './recent-colors';
 
-interface Card {
+interface ColorTarget {
   id: string;
   getData(): {color?: string};
 }
@@ -11,8 +11,9 @@ interface Card {
 interface Board {
   menu: {menuEl: HTMLElement};
   wrapperEl: HTMLElement;
-  nodes: ReadonlyMap<string, Card>;
-  selection: ReadonlySet<Card>;
+  nodes: ReadonlyMap<string, ColorTarget>;
+  edges?: ReadonlyMap<string, ColorTarget>;
+  selection: ReadonlySet<ColorTarget>;
   readonly: boolean;
   view: {file: unknown};
 }
@@ -120,21 +121,20 @@ export function installColorMenu(value: unknown, app: App) {
     );
     if (!picker || !input) return;
     const file = board.view.file;
-    const cards = [...board.selection];
-    const ownsCards = () =>
+    const targets = [...board.selection];
+    const ownsTargets = () =>
       board.view.file === file &&
       board.menu.menuEl === toolbar &&
-      cards.length > 0 &&
-      cards.every(card => board.nodes.get(card.id) === card);
+      ownsColorTargets(board, targets);
     const valid = () =>
       !board.readonly &&
-      ownsCards() &&
-      board.selection.size === cards.length &&
-      cards.every(card => board.selection.has(card));
+      ownsTargets() &&
+      board.selection.size === targets.length &&
+      targets.every(target => board.selection.has(target));
     if (!valid()) return;
 
     const applied = (color: string) =>
-      cards.every(card => card.getData().color?.toLowerCase() === color);
+      targets.every(target => target.getData().color?.toLowerCase() === color);
     const initial = input.value;
     const startedHere = applied(initial);
     let preview: string | undefined;
@@ -159,7 +159,7 @@ export function installColorMenu(value: unknown, app: App) {
       if (
         last &&
         (!startedHere || last !== initial) &&
-        ownsCards() &&
+        ownsTargets() &&
         applied(last)
       )
         history.remember(last);
@@ -179,7 +179,7 @@ export function installColorMenu(value: unknown, app: App) {
       open.add(() => option.removeEventListener('click', choose));
     }
 
-    const row = addRow(picker, history.list(), color => {
+    const apply = (color: string) => {
       if (!valid() || !input.isConnected || !picker.contains(input)) return;
       if (isPreset(color)) {
         presets.get(color)?.click();
@@ -187,6 +187,38 @@ export function installColorMenu(value: unknown, app: App) {
       }
       input.value = color;
       input.dispatchEvent(new win.Event('change', {bubbles: true}));
+    };
+    let colors = history.list();
+    let row = addRow(picker, colors, apply);
+    // Popouts may share the App but not a window. Listen only while open.
+    const refreshRow = () =>
+      attempt('refresh palette', () => {
+        if (!row.isConnected || !valid()) return;
+        const next = history.list();
+        if (colors.join() === next.join()) return;
+        const active = win.document.activeElement;
+        const name =
+          active && row.contains(active)
+            ? active.getAttribute('aria-label')
+            : null;
+        row.remove();
+        colors = next;
+        row = addRow(picker, colors, apply);
+        if (name)
+          Array.from(row.querySelectorAll('button'))
+            .find(el => el.getAttribute('aria-label') === name)
+            ?.focus({preventScroll: true});
+      });
+    const storage = (event: StorageEvent) => {
+      if (!event.key || event.key.endsWith('canvas-lod:recent-colors'))
+        refreshRow();
+    };
+    open.add(history.subscribe(refreshRow));
+    win.addEventListener('focus', refreshRow);
+    win.addEventListener('storage', storage);
+    open.add(() => {
+      win.removeEventListener('focus', refreshRow);
+      win.removeEventListener('storage', storage);
     });
     picker.classList.add('canvas-lod-color-picker');
     open.add(() => {

@@ -103,15 +103,26 @@ void test('failed storage and unsafe data cannot erase other settings or hide an
   assert.ok(!memory.due(key));
 });
 
-void test('one in-flight answer cannot be double-counted', async () => {
-  const host = storage();
-  const key = recallKey('file', 'question', 'answer', 0);
-  const memory = new RecallMemory(host);
-  const first = memory.grade(key, true);
-  const second = memory.grade(key, false);
-  assert.deepEqual(await Promise.all([first, second]), [true, false]);
-  assert.equal(host.writes, 1);
-});
+void test('one in-flight answer cannot be double-counted', () =>
+  check(
+    fc.asyncProperty(
+      fc.string(),
+      fc.array(fc.boolean(), {minLength: 2, maxLength: 24}),
+      async (question, answers) => {
+        const host = storage();
+        const key = recallKey('file', question, 'answer', 0);
+        const memory = new RecallMemory(host);
+        const results = await Promise.all(
+          answers.map(answer => memory.grade(key, answer)),
+        );
+        assert.deepEqual(
+          results,
+          answers.map((_, i) => i === 0),
+        );
+        assert.equal(host.writes, 1);
+      },
+    ),
+  ));
 
 void test('a prompt becomes due at the exact FSRS boundary across restarts', async () =>
   check(

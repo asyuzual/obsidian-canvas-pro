@@ -3,14 +3,14 @@ import {Cleanup} from './lifecycle';
 // Pele serializes inline classDef paints as CSSOM rgb(). Only reinterpret
 // opaque pastel backgrounds. Keep saturated, dark, transparent and dynamic
 // paints exactly as authored, including their text and border colors.
-export function pastelTone(fill: string): string | undefined {
+function hueGroup(fill: string, pastel: boolean): string | undefined {
   const match = /^rgb\((\d+),\s*(\d+),\s*(\d+)\)$/.exec(fill);
   if (!match) return;
   const [r, g, b] = match.slice(1).map(Number);
   const high = Math.max(r, g, b);
   const low = Math.min(r, g, b);
   const range = high - low;
-  if (high > 255 || high < 200 || low < 145 || range < 12) return;
+  if (high > 255 || range < 12 || (pastel && (high < 200 || low < 145))) return;
 
   const sector =
     high === r
@@ -28,6 +28,17 @@ export function pastelTone(fill: string): string | undefined {
   if (hue < 250) return 'blue';
   if (hue < 293) return 'violet';
   return 'pink';
+}
+
+/** Preserve explicit contrasting borders and text as a unit with the fill.
+ * Otherwise two roles sharing a background could become indistinguishable. */
+export function pastelTone(fill: string, accents: string[] = []) {
+  const tone = hueGroup(fill, true);
+  if (!tone) return;
+  for (const accent of accents) {
+    if (accent && hueGroup(accent, false) !== tone) return;
+  }
+  return tone;
 }
 
 // Resolve L_<from>_<to>_<index> without splitting IDs containing underscores.
@@ -112,13 +123,14 @@ function nodeTone(node: Element, cleanup: Cleanup) {
   if (!shape) return;
   const fill = shape.style.fill;
   if (fill) {
-    const tone = pastelTone(fill);
+    const labels = Array.from(node.querySelectorAll<SVGElement>('.pele-label'));
+    const tone = pastelTone(fill, [
+      shape.style.stroke,
+      ...labels.map(label => label.style.fill),
+    ]);
     if (!tone) return;
     clearPaint(cleanup, shape, ['fill', 'stroke']);
-    for (const label of Array.from(
-      node.querySelectorAll<SVGElement>('.pele-label'),
-    ))
-      clearPaint(cleanup, label, ['fill']);
+    for (const label of labels) clearPaint(cleanup, label, ['fill']);
     return tone;
   }
   if (
@@ -133,14 +145,90 @@ function nodeTone(node: Element, cleanup: Cleanup) {
   return 'violet';
 }
 
+/** Leave 8 viewBox units on each side, regardless of Canvas zoom. */
+export function fittedWidth(width: number, text: number) {
+  const available = width - 16;
+  if (
+    Number.isFinite(available) &&
+    available > 0 &&
+    Number.isFinite(text) &&
+    text > available
+  )
+    return available;
+  return undefined;
+}
+
+function fitLabels(nodes: SVGGElement[], cleanup: Cleanup) {
+  const changes = new Map<SVGTextElement, number>();
+  // Read geometry before any writes. Keep native wrapping for multiline labels.
+  for (const node of nodes) {
+    if (!node.classList.contains('pele-shape-rect')) continue;
+    const text = node.querySelector<SVGTextElement>(':scope > text.pele-label');
+    if (
+      !text ||
+      text.childElementCount ||
+      text.hasAttribute('textLength') ||
+      (text.textContent?.length ?? 0) < 16
+    )
+      continue;
+    const rect = node.querySelector('rect');
+    if (!rect || typeof text.getComputedTextLength !== 'function') continue;
+    const width = fittedWidth(
+      Number(rect.getAttribute('width')),
+      text.getComputedTextLength(),
+    );
+    if (width) changes.set(text, width);
+  }
+  for (const [text, width] of changes) {
+    setTemporary(cleanup, text, 'lengthAdjust', 'spacingAndGlyphs');
+    setTemporary(cleanup, text, 'textLength', String(width));
+  }
+}
+
+// Recognize classic Mermaid independently of Pele. Only change default
+// shapes. Keep custom classes, explicit paints and unknown diagrams native.
+export const flowchartSelector =
+  'svg.pele-flowchart,svg.flowchart,svg[aria-roledescription^="flowchart"]';
+function classicFlowchart(svg: Element, cleanup: Cleanup) {
+  for (const group of Array.from(svg.querySelectorAll('g.node'))) {
+    if (Array.from(group.classList).some(c => c !== 'node' && c !== 'default'))
+      continue;
+    const shape = group.querySelector<SVGElement>(
+      ':scope > :is(rect,polygon,circle,ellipse)',
+    );
+    if (
+      !shape ||
+      shape.hasAttribute('fill') ||
+      shape.hasAttribute('stroke') ||
+      shape.style.fill ||
+      shape.style.stroke ||
+      group.hasAttribute('style')
+    )
+      continue;
+    const tag = shape.localName;
+    const tone =
+      tag === 'polygon' ? 'honey' : tag === 'rect' ? 'violet' : 'mint';
+    setTemporary(cleanup, group, 'data-cif-tone', tone);
+    const style = shape.getAttribute('style') ?? '';
+    setTemporary(
+      cleanup,
+      shape,
+      'style',
+      style +
+        ';fill:var(--cif-tint);stroke:var(--cif-outline);stroke-width:1.9;stroke-linejoin:round',
+    );
+  }
+}
+
 // Only the rendered SVG is decorated. Never touch Markdown or canvas data.
 export function decorateFlowchart(svg: Element) {
   const cleanup = new Cleanup();
   const tones = new Map<string, string>();
   try {
-    for (const node of Array.from(
-      svg.querySelectorAll<SVGGElement>('.pele-node'),
-    )) {
+    const nodes = Array.from(svg.querySelectorAll<SVGGElement>('.pele-node'));
+    if (!nodes.length) classicFlowchart(svg, cleanup);
+    fitLabels(nodes, cleanup);
+    for (const node of nodes) {
       const tone = nodeTone(node, cleanup);
       if (node.dataset.id) tones.set(node.dataset.id, tone ?? '');
       if (!tone) continue;

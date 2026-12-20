@@ -75,6 +75,8 @@ export function reversibleEdge(value: unknown) {
 export function reverseArrow(value: unknown, edge: Edge) {
   const c = value as Board;
   if (!edge || reversibleEdge(c) !== edge) return false;
+  c.requestPushHistory.run();
+  if (reversibleEdge(c) !== edge) return false;
   // Keep the original endpoints and metadata independent of host setters
   // that may mutate their arguments or the objects returned by getData().
   const from = {...edge.from};
@@ -101,7 +103,6 @@ export function reverseArrow(value: unknown, edge: Edge) {
     if (fromPath !== undefined) next.canvasLodToNodes = fromPath;
     if (toPath !== undefined) next.canvasLodFromNodes = toPath;
   }
-  c.requestPushHistory.run();
   try {
     // update maintains the native edge indexes. setData alone does not.
     edge.update({...start, end: 'none'}, {...finish, end: 'arrow'});

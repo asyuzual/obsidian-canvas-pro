@@ -892,20 +892,73 @@ void test('locked peers apply migration before erasure only to the original stro
     ),
   ));
 
-void test('a delayed legacy migration never writes into a replacement card or another file', () => {
-  const stroke = {id: 'old', width: 2, points: [[1, 2]]};
-  for (const replace of [true, false]) {
-    const file = {};
-    using source = pane(file);
-    using peer = pane(file);
-    source.card('x', ink(stroke));
-    peer.card('x', ink(stroke));
-    peer.canvas.readonly = true;
-    source.store.bindLegacy('x', new Map([['old', quote]]));
-    if (replace) peer.card('x', ink(stroke));
-    else peer.canvas.view.file = {};
-    peer.canvas.readonly = false;
-    peer.resume();
-    assert.equal(peer.counts().writes, 0);
-  }
-});
+void test('a delayed legacy migration never writes into a replacement card or another file', () =>
+  check(
+    fc.property(mark, id, fc.boolean(), (stroke, nodeId, replace) => {
+      const file = {};
+      using source = pane(file);
+      using peer = pane(file);
+      source.card(nodeId, ink(stroke));
+      peer.card(nodeId, ink(stroke));
+      peer.canvas.readonly = true;
+      source.store.bindLegacy(nodeId, new Map([[stroke.id, quote]]));
+      if (replace) peer.card(nodeId, ink(stroke));
+      else peer.canvas.view.file = {};
+      peer.canvas.readonly = false;
+      peer.resume();
+      assert.equal(peer.counts().writes, 0);
+      assert.deepEqual(peer.store.strokesFor(nodeId), [{...stroke, nodeId}]);
+    }),
+  ));
+
+void test('a history flush cannot overwrite newer card text or move ink to another owner', () =>
+  check(
+    fc.property(
+      mark,
+      fc.string(),
+      fc.constantFrom('edit', 'replace', 'file', 'lock'),
+      fc.constantFrom('add', 'erase', 'anchor'),
+      (stroke, text, change, action) => {
+        using p = pane();
+        const initial = action === 'add' ? {} : ink(stroke);
+        const node = p.card('a', {...initial, text: 'old'});
+        const current = {id: 'a', ...initial, text, revision: 2};
+        let flushed = false;
+        p.canvas.requestPushHistory.run = () => {
+          if (flushed) return;
+          flushed = true;
+          node.setData(current);
+          if (change === 'replace') p.card('a', {text: 'replacement'});
+          if (change === 'lock') p.canvas.readonly = true;
+          if (change === 'file') p.canvas.view.file = {};
+        };
+        const item = {...stroke, nodeId: 'a'};
+        if (action === 'anchor')
+          p.store.bindLegacy('a', new Map([[stroke.id, quote]]));
+        else if (action === 'add') p.store.add(item);
+        else p.store.remove(item);
+        assert.ok(flushed);
+        if (change !== 'edit') {
+          assert.deepEqual(node.getData(), current);
+          assert.equal(p.counts().saves, 0);
+          if (change === 'replace')
+            assert.deepEqual(p.canvas.nodes.get('a')?.getData(), {
+              id: 'a',
+              text: 'replacement',
+            });
+          return;
+        }
+        assert.equal(node.getData().text, text);
+        assert.equal(node.getData().revision, 2);
+        assert.equal(p.counts().saves, 1);
+        assert.deepEqual(
+          p.store.strokesFor('a'),
+          action === 'add'
+            ? [item]
+            : action === 'erase'
+              ? []
+              : [{...item, textAnchor: quote}],
+        );
+      },
+    ),
+  ));

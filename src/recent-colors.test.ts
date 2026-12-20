@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import fc from 'fast-check';
 import {check} from './property';
-import {RecentColors} from './recent-colors';
+import {ownsColorTargets, RecentColors} from './recent-colors';
 
 function vault(initial: unknown = null) {
   return {
@@ -100,3 +100,51 @@ void test('choosing a preset keeps its theme ID and preserves older custom histo
   for (const choice of ['5', '1', '#224499', '1']) history.remember(choice);
   assert.deepEqual(history.list(), ['1', '#224499', '5', '#e79c50']);
 });
+
+void test('mixed cards and edges work until one selected object becomes stale', () =>
+  check(
+    fc.property(
+      fc.array(fc.boolean(), {maxLength: 32}),
+      fc.nat(),
+      (types, n) => {
+        const targets = types.map((_, i) => ({id: String(i)}));
+        const nodes = new Map<string, {id: string}>();
+        const edges = new Map<string, {id: string}>();
+        targets.forEach((t, i) => (types[i] ? nodes : edges).set(t.id, t));
+        const board = {nodes, edges};
+        assert.equal(ownsColorTargets(board, targets), types.includes(true));
+        assert.equal(
+          ownsColorTargets({nodes}, targets),
+          types.length > 0 && types.every(Boolean),
+        );
+        if (!targets.length) return;
+        const index = n % targets.length;
+        const target = targets[index];
+        (types[index] ? nodes : edges).set(target.id, {...target});
+        assert.equal(ownsColorTargets(board, targets), false);
+      },
+    ),
+  ));
+
+void test('open palettes refresh on committed changes only and stop listening after closing', () =>
+  check(
+    fc.property(fc.array(hex, {minLength: 1, maxLength: 25}), colors => {
+      const vaultA = vault();
+      const a = new RecentColors(vaultA);
+      const b = new RecentColors(vaultA);
+      let count = 0;
+      const stop = b.subscribe(() => {
+        count++;
+        assert.deepEqual(a.list(), b.list());
+      });
+      for (const color of colors) {
+        a.remember(color);
+        a.remember(color);
+      }
+      stop();
+      assert.equal(count, vaultA.writes);
+      const total = count;
+      a.remember('1');
+      assert.equal(count, total);
+    }),
+  ));

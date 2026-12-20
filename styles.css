@@ -368,6 +368,12 @@ html.canvas-lod-sized .mod-inside-iframe.is-live-preview .cm-content {
   cursor: pointer;
 }
 
+.canvas-node.canvas-lod-entry.canvas-lod-drop-target > .canvas-node-container {
+  outline: 3px solid var(--interactive-accent);
+  outline-offset: 5px;
+  background: color-mix(in srgb, var(--interactive-accent) 12%, var(--background-primary));
+}
+
 /* Clear the card surface and its color tint, leaving embedded content alone. */
 .canvas > .canvas-node.canvas-lod-borderless:not(.canvas-node-group, .is-dummy) {
   > .canvas-node-container,
@@ -1526,7 +1532,7 @@ html.canvas-lod-sized.canvas-lod-sticky:not(.canvas-lod-borderless) > body {
   [data-cif-tone="aqua"] { --cif-ink: light-dark(#126d82, #86dfed); }
   [data-cif-tone="pink"] { --cif-ink: light-dark(#94417e, #f5ade1); }
 
-  :is(.pele-node, .pele-activations, .pele-notes, .pele-edge-label) {
+  :is(.pele-node, .pele-activations, .pele-notes, .pele-edge-label, g.node[data-cif-tone]) {
     --cif-tint: color-mix(in srgb, var(--cif-ink) var(--cif-tint-weight, 8%), var(--cif-paper));
     --cif-outline: color-mix(in srgb, var(--cif-ink) 83%, var(--cif-paper));
   }
@@ -1599,4 +1605,9 @@ html.canvas-lod-sized.canvas-lod-sticky:not(.canvas-lod-borderless) > body {
   > .markdown-embed-content > .markdown-preview-view > .markdown-preview-sizer
   > .markdown-preview-pusher:first-child + .el-pre:last-child > .mermaid > svg {
   max-height: max(1px, var(--canvas-node-height) - 2 * var(--size-4-4) - 2px);
+}
+
+.modal .canvas-lod-recovery-text {
+  width: 100%;
+  resize: vertical;
 }
