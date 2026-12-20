@@ -2,14 +2,13 @@
 <h3 align="center">You’re already a pro.</h3>
 
 <p align="center">Read, draw, organize, and study on your Obsidian Canvas.</p>
-<p align="center">Free &amp; open source · Desktop · Local-first</p>
 <p align="center">
   <a href="https://obsidian.md/plugins?id=canvas-lod">Install</a> ·
   <a href="#features">Features</a> ·
   <a href="docs/examples/languages/README.md">Try the sample canvases</a>
 </p>
 
-![Canvas Pro — visual notes, annotations and active recall](docs/screenshots/hero.png)
+[![Canvas Pro — visual notes, annotations and active recall](docs/screenshots/hero.png)](https://github.com/user-attachments/assets/20faad41-c1c4-42fc-8bad-9d65902430a6)
 
 **Latest release · [0.1.5](https://github.com/asyuzual/obsidian-canvas-pro/releases/tag/0.1.5)**
 
