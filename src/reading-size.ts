@@ -1,5 +1,6 @@
 import {BORDERLESS, STICKY} from './card-borders';
 import {refreshCardCaret, watchCardCaret} from './card-caret';
+import {installCodePreview} from './code-preview';
 import {clearRowLayout, syncRowLayout, watchEditorRows} from './editor-rows';
 import {clearHighlightJoins, syncHighlightJoins} from './highlight-joins';
 import {cardPreview} from './native-zoom';
@@ -232,6 +233,10 @@ export class CardTypography {
     cleanup.add(() => clearEditor(root));
     const editor: EditorState = {root, preview, cleanup};
     this.editors.set(node, editor);
+    const charts = attempt('editor diagrams', () =>
+      installCodePreview(root, true),
+    );
+    if (charts) cleanup.add(charts);
     const caret = attempt('card caret', () => watchCardCaret(this.layer, root));
     if (caret) cleanup.add(caret);
     if (frame && this.attachTools) {

@@ -1465,3 +1465,138 @@ html.canvas-lod-sized.canvas-lod-sticky:not(.canvas-lod-borderless) > body {
   color: var(--text-normal);
   background-color: var(--background-modifier-hover);
 }
+
+/* Keep Mermaid's native layout and hit targets in reading mode and Live Preview.
+   The card editor has its own document, so scope both sides explicitly. */
+:is(.canvas-lod-typography .canvas-node, html.canvas-lod-sized .mod-inside-iframe, .canvas-lod-margin-editor) .mermaid {
+  --cif-paper: var(--background-primary);
+  --cif-violet: #987afa;
+  --cif-mint: #26ba9b;
+  --cif-amber: #eda539;
+  --cif-blue: #469df0;
+  --mermaid-background: var(--cif-paper);
+  --mermaid-text-color: var(--text-normal);
+  --mermaid-muted-color: var(--text-muted);
+  --mermaid-line-color: color-mix(in srgb, var(--text-normal) 64%, var(--cif-paper));
+  --mermaid-border-color: color-mix(in srgb, var(--text-normal) 30%, var(--cif-paper));
+  --mermaid-surface: color-mix(in srgb, var(--cif-violet) 14%, var(--cif-paper));
+  --mermaid-surface-alt: color-mix(in srgb, var(--cif-violet) 10%, var(--cif-paper));
+  --mermaid-radius: 12px;
+  --mermaid-color-1: color-mix(in srgb, var(--cif-violet) 70%, var(--text-normal));
+  --mermaid-color-2: color-mix(in srgb, var(--cif-mint) 64%, var(--text-normal));
+  --mermaid-color-3: color-mix(in srgb, var(--cif-amber) 58%, var(--text-normal));
+  --mermaid-color-4: color-mix(in srgb, #f27682 69%, var(--text-normal));
+  --mermaid-color-5: color-mix(in srgb, var(--cif-blue) 70%, var(--text-normal));
+  --mermaid-color-6: color-mix(in srgb, #9cd245 52%, var(--text-normal));
+  --mermaid-color-7: color-mix(in srgb, #d86fce 72%, var(--text-normal));
+  --mermaid-color-8: color-mix(in srgb, #6287fd 77%, var(--text-normal));
+
+  > svg {
+    display: block;
+    max-width: 100%;
+    height: auto;
+    margin-inline: auto;
+  }
+
+  /* Keep each author's pastel hue across both themes. All other explicit
+     paints, including subgraph backgrounds and linkStyle, stay native. */
+  color-scheme: light;
+
+  --cif-ink: light-dark(#6951a4, #c6b4ff);
+
+  .theme-dark & {
+    color-scheme: dark;
+
+    --cif-tint-weight: 15%;
+  }
+
+  .canvas-lod-sticky:not(.canvas-lod-borderless) & {
+    color-scheme: light;
+
+    --cif-paper: #fffae8;
+    --cif-tint-weight: 8%;
+  }
+
+  [data-cif-tone="blue"], .pele-entity { --cif-ink: light-dark(#4569a1, #aecaff); }
+  [data-cif-tone="honey"], .pele-notes { --cif-ink: light-dark(#93591e, #ffcf8a); }
+  [data-cif-tone="mint"], .pele-activations { --cif-ink: light-dark(#14735d, #8fe6ca); }
+  [data-cif-tone="rose"] { --cif-ink: light-dark(#aa4254, #ffa9b6); }
+  [data-cif-tone="peach"] { --cif-ink: light-dark(#9d5027, #ffb591); }
+  [data-cif-tone="lime"] { --cif-ink: light-dark(#587228, #c3e58f); }
+  [data-cif-tone="aqua"] { --cif-ink: light-dark(#126d82, #86dfed); }
+  [data-cif-tone="pink"] { --cif-ink: light-dark(#94417e, #f5ade1); }
+
+  :is(.pele-node, .pele-activations, .pele-notes, .pele-edge-label) {
+    --cif-tint: color-mix(in srgb, var(--cif-ink) var(--cif-tint-weight, 8%), var(--cif-paper));
+    --cif-outline: color-mix(in srgb, var(--cif-ink) 83%, var(--cif-paper));
+  }
+
+  .pele-node > [fill="var(--_s)"], .pele-activations, .pele-notes {
+    fill: var(--cif-tint);
+  }
+
+  .pele-node > [stroke="var(--_b)"], .pele-activations, .pele-notes {
+    stroke: var(--cif-outline);
+    stroke-width: 1.9;
+    stroke-linejoin: round;
+  }
+
+  :is(.pele-actor, .pele-note, .pele-entity, .pele-class, .pele-state) > .pele-label,
+  .pele-node[data-cif-tone] > .pele-label {
+    fill: var(--cif-ink);
+  }
+
+  .pele-flowchart .pele-node > .pele-label {
+    font-size: 1.08em;
+    font-weight: 590;
+    letter-spacing: -.014em;
+  }
+
+  :is(.pele-flowchart, .pele-sequence, .pele-class, .pele-state, .pele-er) .pele-edges:not([stroke-width]) {
+    stroke-width: 2.25;
+    stroke-linejoin: round;
+  }
+
+  .pele-edge[data-cif-tone] {
+    --cif-wire: color-mix(in srgb, var(--cif-ink) 67%, var(--mermaid-line-color));
+
+    stroke: var(--cif-wire);
+  }
+
+  .pele-edge[data-cif-tone] > .pele-marker[fill="var(--_l)"] {
+    fill: var(--cif-wire);
+    stroke: var(--cif-wire);
+    stroke-width: 1.2;
+    transform-box: fill-box;
+    transform-origin: center;
+    transform: scale(1.17);
+  }
+
+  .pele-flowchart .pele-edge-label {
+    font-size: 1.1em;
+    font-weight: 550;
+
+    > rect[fill="var(--_bg)"] {
+      transform-box: fill-box;
+      transform-origin: center;
+      transform: scale(1.22, 1.18);
+      rx: 12px;
+    }
+  }
+
+  .pele-edge-label[data-cif-tone] {
+    fill: var(--cif-ink);
+
+    > rect[fill="var(--_bg)"] {
+      fill: var(--cif-tint);
+    }
+  }
+}
+
+/* Fit a single diagram between the card's two borders and inner gutters.
+   Leave diagrams within prose or embedded notes at their natural height. */
+.canvas-lod-typography > .canvas-node > .canvas-node-container > .canvas-node-content.markdown-embed
+  > .markdown-embed-content > .markdown-preview-view > .markdown-preview-sizer
+  > .markdown-preview-pusher:first-child + .el-pre:last-child > .mermaid > svg {
+  max-height: max(1px, var(--canvas-node-height) - 2 * var(--size-4-4) - 2px);
+}

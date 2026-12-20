@@ -191,10 +191,10 @@ export function installMarginPanel(board: TextBoard, app?: App) {
     }
     const joins = attempt('highlight joins', () => watchHighlightJoins(panel));
     if (joins) signal.addEventListener('abort', joins);
-    if (locked) {
-      const stop = attempt('comment code', () => installCodePreview(panel));
-      if (stop) signal.addEventListener('abort', stop);
-    }
+    const stopPreview = attempt('comment code', () =>
+      installCodePreview(panel, !locked),
+    );
+    if (stopPreview) signal.addEventListener('abort', stopPreview);
     const more = locked
       ? undefined
       : iconButton(

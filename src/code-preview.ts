@@ -1,5 +1,6 @@
 import {detectCode, MAX_CODE, tokenizeCode} from './code-language';
 import {attempt} from './lifecycle';
+import {decorateFlowchart} from './mermaid';
 
 // Reading view: operate only on unlabelled, plain code inside a visible
 // card or a locked margin note. Preserve code.textContent for copy / export.
@@ -37,31 +38,59 @@ function paint(code: HTMLElement) {
   code.replaceChildren(body);
 }
 
-export function installCodePreview(host: HTMLElement) {
+const chart = 'svg.pele-flowchart';
+
+// Share one visibility/DOM observer with code highlighting. Live Preview
+// handles its own code blocks, so only look for diagrams there.
+export function installCodePreview(host: HTMLElement, diagramsOnly = false) {
+  const selector = diagramsOnly ? chart : plain + ', ' + chart;
+  const charts = new WeakMap<Element, () => void>();
   const win = host.ownerDocument.defaultView!;
   const visible = new win.IntersectionObserver(entries => {
     for (const entry of entries) {
       if (!entry.isIntersecting) continue;
-      const el = entry.target as HTMLElement;
+      const el = entry.target;
       visible.unobserve(el);
-      if (host.contains(el) && el.matches(plain))
-        attempt('code preview', () => paint(el));
+      if (!host.contains(el)) continue;
+      if (
+        el.matches(chart) &&
+        !charts.has(el) &&
+        el
+          .closest('.mermaid')
+          ?.closest(
+            '.canvas-lod-typography .canvas-node, html.canvas-lod-sized .mod-inside-iframe, .canvas-lod-margin-editor',
+          )
+      ) {
+        const undo = attempt('Mermaid flowchart', () => decorateFlowchart(el));
+        if (undo) charts.set(el, undo);
+      } else if (!diagramsOnly && el.matches(plain))
+        attempt('code preview', () => paint(el as HTMLElement));
     }
   });
   const scan = (el: Element, added: boolean) => {
     const include = (code: Element) => {
-      if (added && !code.matches(decorated)) visible.observe(code);
-      else visible.unobserve(code);
+      if (added) {
+        if (!code.matches(decorated) && !charts.has(code))
+          visible.observe(code);
+      } else {
+        visible.unobserve(code);
+        charts.get(code)?.();
+        charts.delete(code);
+      }
     };
-    if (el.matches(plain)) include(el);
+    if (el.matches(selector)) include(el);
     else if (el.childElementCount)
-      for (const child of Array.from(el.querySelectorAll(plain)))
+      for (const child of Array.from(el.querySelectorAll(selector)))
         include(child);
   };
   const changes = new win.MutationObserver(records => {
     for (const r of records) {
       const parent = r.target as Element;
-      if (parent.matches(decorated) || parent.closest('.cm-editor')) continue;
+      if (
+        parent.matches(decorated) ||
+        (!diagramsOnly && parent.closest('.cm-editor'))
+      )
+        continue;
       for (const n of Array.from(r.removedNodes))
         if (n.nodeType === 1) scan(n as Element, false);
       for (const n of Array.from(r.addedNodes))
@@ -73,6 +102,9 @@ export function installCodePreview(host: HTMLElement) {
   return () => {
     changes.disconnect();
     visible.disconnect();
+    for (const svg of Array.from(host.querySelectorAll(chart)))
+      charts.get(svg)?.();
+    if (diagramsOnly) return;
     for (const code of Array.from(
       host.querySelectorAll<HTMLElement>(decorated),
     )) {
