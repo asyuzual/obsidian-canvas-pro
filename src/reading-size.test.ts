@@ -3,7 +3,7 @@ import {test} from 'node:test';
 import fc from 'fast-check';
 import {check} from './property';
 import {Cleanup} from './lifecycle';
-import {editorMetrics} from './reading-size';
+import {CardTypography, editorMetrics} from './reading-size';
 
 function fixture() {
   const cleanup = new Cleanup();
@@ -94,3 +94,71 @@ void test('missing styles have bounded retries and closing the card cancels the 
   assert.equal(pending.size, 0);
   assert.equal(props.size, 0);
 });
+
+void test('only the current preview can measure a card after theme changes', () =>
+  check(
+    fc.property(
+      fc.array(fc.constantFrom('first', 'second', 'absent', 'theme', 'close'), {
+        minLength: 1,
+        maxLength: 32,
+      }),
+      changes => {
+        let current: 'first' | 'second' | 'absent' = 'absent';
+        const expected: string[] = [];
+        const measured: string[] = [];
+        const classes = new Set<string>();
+        const classList = {
+          add: () => {},
+          remove: () => {},
+          contains: (key: string) => classes.has(key),
+          toggle: () => {},
+        };
+        const layer = {classList, ownerDocument: {}} as unknown as HTMLElement;
+        const make = (key: string) => ({
+          ownerDocument: {
+            defaultView: {getComputedStyle: () => ({display: 'none'})},
+          },
+          createSpan() {
+            measured.push(key);
+            return {remove() {}};
+          },
+        });
+        const previews = {
+          first: make('first'),
+          second: make('second'),
+          absent: null,
+        };
+        const node = {
+          classList,
+          querySelector: () => previews[current],
+        } as unknown as HTMLElement;
+        const doc = {
+          classList,
+          style: {setProperty() {}, removeProperty() {}},
+          querySelector: () => null,
+        } as unknown as HTMLElement;
+        const type = new CardTypography(layer);
+        let binding = type.attach(node, doc);
+        for (const change of changes) {
+          if (change === 'close') {
+            binding.destroy();
+            current = 'absent';
+            type.refresh();
+            binding = type.attach(node, doc);
+          } else if (change === 'theme') {
+            if (current !== 'absent') expected.push(current);
+            type.refresh();
+          } else {
+            if (change !== current && change !== 'absent')
+              expected.push(change);
+            current = change;
+            binding.refresh();
+          }
+        }
+        binding.destroy();
+        type.refresh();
+        type.destroy();
+        assert.deepEqual(measured, expected);
+      },
+    ),
+  ));

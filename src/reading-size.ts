@@ -1,24 +1,11 @@
 import {BORDERLESS, STICKY} from './card-borders';
-import {refreshCardCaret, watchCardCaret} from './card-caret';
-import {installCodePreview} from './code-preview';
-import {clearRowLayout, syncRowLayout, watchEditorRows} from './editor-rows';
-import {clearHighlightJoins, syncHighlightJoins} from './highlight-joins';
+import {refreshCardCaret} from './card-caret';
 import {cardPreview} from './native-zoom';
 import {attempt, Cleanup} from './lifecycle';
 
 const FONT = '--canvas-lod-reading-size';
-const SIZED = 'canvas-lod-sized';
 const PARAGRAPH_GAP = '--canvas-lod-p-gap';
 const HEADING_GAP = '--canvas-lod-heading-gap';
-const EDITOR_FRAME =
-  ':scope > .canvas-node-container > .canvas-node-content.markdown-embed > .markdown-embed-content > iframe.embed-iframe.is-controlled';
-
-interface EditorState {
-  root: HTMLElement;
-  preview: HTMLElement | null;
-  cleanup: Cleanup;
-  refreshMetrics?: () => void;
-}
 
 /** The editor iframe has its own root font size. Resolve the theme's gaps in
  * the preview document so lengths in rem or em have the same value in both. */
@@ -69,7 +56,7 @@ export function editorMetrics(
 }
 
 function clearEditor(root: HTMLElement) {
-  root.classList.remove(SIZED, BORDERLESS, STICKY);
+  root.classList.remove(BORDERLESS, STICKY);
   root.style.removeProperty(FONT);
   root.style.removeProperty(PARAGRAPH_GAP);
   root.style.removeProperty(HEADING_GAP);
@@ -110,66 +97,14 @@ function holdPreviewWhileMounting(preview: HTMLElement, root: HTMLElement) {
   return release;
 }
 
-/** Reading cards are styled by CSS. Only an active editor needs a bridge
- * to its separate document for the theme metrics and the native handoff. */
 export class CardTypography {
-  private readonly editors = new Map<HTMLElement, EditorState>();
+  private readonly measurements = new Set<() => void>();
   private readonly cleanup = new Cleanup();
 
-  constructor(
-    private readonly layer: HTMLElement,
-    private readonly attachTools?: (
-      node: HTMLElement,
-      frame: HTMLIFrameElement,
-    ) => (() => void) | undefined,
-  ) {
-    const observer = new layer.ownerDocument.defaultView!.MutationObserver(
-      records => {
-        const changed = new Set<HTMLElement>();
-        for (const record of records) {
-          const target = record.target as HTMLElement;
-          if (target === layer) {
-            for (const removed of Array.from(record.removedNodes))
-              if (this.editors.has(removed as HTMLElement))
-                changed.add(removed as HTMLElement);
-            for (const added of Array.from(record.addedNodes))
-              if (
-                added.nodeType === 1 &&
-                (added as Element).matches('.canvas-node.is-editing')
-              )
-                changed.add(added as HTMLElement);
-          } else if (record.type === 'attributes') {
-            if (
-              this.editors.has(target) ||
-              target.matches('.canvas-node.is-editing')
-            )
-              changed.add(target);
-          } else {
-            const node = target.closest<HTMLElement>('.canvas-node.is-editing');
-            if (node) changed.add(node);
-          }
-        }
-        for (const node of changed) this.syncEditor(node);
-      },
-    );
+  constructor(layer: HTMLElement) {
     try {
       layer.classList.add('canvas-lod-typography');
       this.cleanup.add(() => layer.classList.remove('canvas-lod-typography'));
-      this.cleanup.add(() => observer.disconnect());
-      observer.observe(layer, {
-        attributes: true,
-        attributeFilter: ['class'],
-        childList: true,
-        subtree: true,
-      });
-      for (const node of Array.from(
-        layer.querySelectorAll<HTMLElement>(':scope > .canvas-node.is-editing'),
-      ))
-        this.syncEditor(node);
-      layer.addEventListener('load', this.onLoad, true);
-      this.cleanup.add(() =>
-        layer.removeEventListener('load', this.onLoad, true),
-      );
       const fonts = layer.ownerDocument.fonts;
       if (fonts?.addEventListener) {
         fonts.addEventListener('loadingdone', this.refresh);
@@ -184,83 +119,44 @@ export class CardTypography {
   }
 
   readonly refresh = () => {
-    for (const editor of this.editors.values()) editor.refreshMetrics?.();
+    for (const measure of this.measurements)
+      attempt('refresh editor typography', measure);
   };
 
   destroy() {
     this.cleanup.dispose();
-    for (const editor of this.editors.values()) editor.cleanup.dispose();
-    this.editors.clear();
+    this.measurements.clear();
   }
 
-  private readonly onLoad = (event: Event) => {
-    const node = (event.target as Element | null)?.closest?.<HTMLElement>(
-      '.canvas-node.is-editing',
-    );
-    if (node) this.syncEditor(node);
-  };
-
-  private syncEditor(node: HTMLElement) {
-    const frame =
-      node.parentElement === this.layer && node.classList.contains('is-editing')
-        ? node.querySelector<HTMLIFrameElement>(EDITOR_FRAME)
-        : null;
-    const root = attempt(
-      'editor document',
-      () => frame?.contentDocument?.documentElement,
-    );
-    const previous = this.editors.get(node);
-    const preview = root ? cardPreview(node) : null;
-    const borderless = node.classList.contains(BORDERLESS);
-    const sticky = node.classList.contains(STICKY);
-    if (
-      previous &&
-      previous.root === root &&
-      previous.preview === preview &&
-      root.classList.contains(BORDERLESS) === borderless &&
-      root.classList.contains(STICKY) === sticky
-    )
-      return;
-    if (previous) {
-      previous.cleanup.dispose();
-      this.editors.delete(node);
-    }
-    if (!root) return;
+  attach(node: HTMLElement, root: HTMLElement) {
     const cleanup = new Cleanup();
-    root.classList.add(SIZED);
-    root.classList.toggle(BORDERLESS, borderless);
-    root.classList.toggle(STICKY, sticky);
+    const metrics = new Cleanup();
+    let current: HTMLElement | null = null;
     cleanup.add(() => clearEditor(root));
-    const editor: EditorState = {root, preview, cleanup};
-    this.editors.set(node, editor);
-    const charts = attempt('editor diagrams', () =>
-      installCodePreview(root, true),
-    );
-    if (charts) cleanup.add(charts);
-    const caret = attempt('card caret', () => watchCardCaret(this.layer, root));
-    if (caret) cleanup.add(caret);
-    if (frame && this.attachTools) {
-      const dispose = attempt('selection tools', () =>
-        this.attachTools?.(node, frame),
-      );
-      if (dispose) cleanup.add(dispose);
-    }
-    cleanup.add(() => clearRowLayout(root));
-    cleanup.add(() => clearHighlightJoins(root));
-    const stop = attempt('editor rows', () =>
-      watchEditorRows(root, row => {
-        attempt('line layout', () => syncRowLayout(row));
-        attempt('highlight joins', () => syncHighlightJoins(row));
-      }),
-    );
-    if (stop) cleanup.add(stop);
-    if (preview) {
-      editor.refreshMetrics = editorMetrics(preview, root, cleanup);
-      editor.refreshMetrics();
+    cleanup.add(() => metrics.dispose());
+    const refresh = () => {
+      root.classList.toggle(BORDERLESS, node.classList.contains(BORDERLESS));
+      root.classList.toggle(STICKY, node.classList.contains(STICKY));
+      const preview = cardPreview(node);
+      if (preview === current) return;
+      metrics.dispose();
+      current = preview;
+      if (!preview) return;
+      const measure = editorMetrics(preview, root, metrics);
+      this.measurements.add(measure);
+      metrics.add(() => this.measurements.delete(measure));
+      measure();
       const release = attempt('editor handoff', () =>
         holdPreviewWhileMounting(preview, root),
       );
-      if (release) cleanup.add(release);
+      if (release) metrics.add(release);
+    };
+    try {
+      refresh();
+      return {refresh, destroy: () => cleanup.dispose()};
+    } catch (error) {
+      cleanup.dispose();
+      throw error;
     }
   }
 }

@@ -52,7 +52,48 @@ const report = {
   mostImports: leaders(graph),
   mostImported: leaders(parents),
 };
+// Keep the two lifetime owners small. Feature implementations meet only
+// at the composition site, even when a helper sits between two features.
+function checkBoundaries() {
+  const errors = cycles.map(path => 'Cycle: ' + path.join(' -> '));
+  const owners = new Map([
+    ['view-sync', []],
+    ['lifecycle', []],
+    ['card-editors', ['src/lifecycle.ts']],
+  ]);
+  for (const [name, allowed] of owners) {
+    const file = 'src/' + name + '.ts';
+    if (!graph.has(file)) throw Error('Missing module ' + name);
+    for (const {path} of metafile.inputs[file].imports) {
+      if (!allowed.includes(path)) errors.push(name + ' imports ' + path);
+    }
+  }
+  const peers = new Set(['reading-size', 'card-tables', 'text-selection']);
+  for (const name of peers) {
+    const seen = new Set();
+    function check(file, path) {
+      if (seen.has(file)) return;
+      seen.add(file);
+      for (const child of graph.get(file)) {
+        const next = [...path, short(child)];
+        if (peers.has(short(child)))
+          errors.push('Feature coupling: ' + next.join(' -> '));
+        else check(child, next);
+      }
+    }
+    const file = 'src/' + name + '.ts';
+    if (!graph.has(file)) throw Error('Missing module ' + name);
+    check(file, [name]);
+  }
+  if (errors.length) throw Error(errors.join('\n'));
+}
+
 const queries = process.argv.slice(2);
+if (queries.includes('--check')) {
+  checkBoundaries();
+  process.stdout.write('Architecture checks passed\n');
+  process.exit(0);
+}
 for (const name of queries.includes('--all') ? files.map(short) : queries) {
   const file = 'src/' + name + '.ts';
   if (!graph.has(file)) throw Error('Unknown runtime module ' + name);

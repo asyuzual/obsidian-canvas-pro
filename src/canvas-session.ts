@@ -15,10 +15,14 @@ import type {installDirectionMenus} from './direction-menu';
 import {installEdgeDisplay} from './edge-display';
 import {installStickyTool} from './sticky-tool';
 import {label} from './language';
-import {attempt, Features} from './lifecycle';
+import {attempt, Cleanup, Features} from './lifecycle';
+import {watchCardCaret} from './card-caret';
+import {clearRowLayout, syncRowLayout, watchEditorRows} from './editor-rows';
+import {clearHighlightJoins, syncHighlightJoins} from './highlight-joins';
 import {isNativeCanvas, keepNativeContent} from './native-zoom';
 import {installNested} from './nested-canvas';
 import type {NestedNavigation} from './nested-navigation';
+import {CardEditors} from './card-editors';
 import {CardTypography} from './reading-size';
 import {installRecall} from './recall';
 import type {RecallMemory} from './recall-memory';
@@ -50,6 +54,21 @@ export function getHost(view: View) {
 }
 
 type Host = ReturnType<typeof getHost>;
+
+// Share the row observer while keeping each renderer independent.
+function attachRows(root: HTMLElement) {
+  const cleanup = new Cleanup();
+  cleanup.add(() => clearRowLayout(root));
+  cleanup.add(() => clearHighlightJoins(root));
+  const stop = attempt('editor rows', () =>
+    watchEditorRows(root, row => {
+      attempt('line layout', () => syncRowLayout(row));
+      attempt('highlight joins', () => syncHighlightJoins(row));
+    }),
+  );
+  if (stop) cleanup.add(stop);
+  return () => cleanup.dispose();
+}
 
 export class CanvasSession extends Features {
   nested?: ReturnType<typeof installNested>;
@@ -109,19 +128,19 @@ export class CanvasSession extends Features {
     });
     this.mount(label('排版', 'Typography'), () => {
       if (!layer) return null;
-      this.typography = new CardTypography(layer, (node, frame) => {
-        const text = attempt('text actions', () =>
-          textTools?.attach(node, frame),
-        );
-        const table = attempt('table controls', () =>
-          tables?.attach(node, frame),
-        );
-        return () => {
-          if (table) attempt('remove table controls', table);
-          if (text) attempt('remove text actions', text);
-        };
-      });
+      this.typography = new CardTypography(layer);
       return this.typography;
+    });
+    this.mount(label('卡片编辑器', 'Card editors'), () => {
+      if (!layer) return null;
+      return new CardEditors(layer, {
+        typography: ({node, root}) => this.typography?.attach(node, root),
+        diagrams: ({root}) => installCodePreview(root, true),
+        caret: ({root}) => watchCardCaret(layer, root),
+        selection: ({node, frame}) => textTools?.attach(node, frame),
+        tables: ({node, frame}) => tables?.attach(node, frame),
+        rows: ({root}) => attachRows(root),
+      });
     });
     this.mount(label('评论标记', 'Comment markers'), () =>
       textTools ? watchMarginNotes(canvas, textTools.mark) : null,

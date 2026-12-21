@@ -19,7 +19,7 @@ function caretSurface(view: EditorView) {
 
 type ViewModule = typeof import('@codemirror/view');
 
-// Obsidian can focus an editor before CardTypography attaches its iframe.
+// Obsidian can focus an editor before Canvas Pro attaches its iframe.
 const wake = new WeakMap<HTMLElement, () => void>();
 
 export function refreshCardCaret(root: HTMLElement) {

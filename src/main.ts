@@ -25,6 +25,7 @@ import {NestedNavigation} from './nested-navigation';
 import {RecallMemory} from './recall-memory';
 import {watchDrawingPlugins} from './canvas-drawing';
 import {DrawingPreference} from './drawing-preference';
+import {ViewSync} from './view-sync';
 import {DrawingSettingsTab} from './drawing-settings';
 
 declare const BILINGUAL_RELEASE: boolean;
@@ -107,8 +108,11 @@ export default class CanvasLodPlugin extends Plugin {
   });
   private directions?: ReturnType<typeof installDirectionMenus>;
   private stopped = false;
+  private viewSync?: ViewSync;
 
   private currentView() {
+    // A shortcut or menu may run before the queued workspace notification.
+    this.viewSync?.flush();
     const workspace = this.app.workspace;
     const view = workspace.getMostRecentLeaf()?.view;
     return view?.getViewType() === 'canvas' ? view : undefined;
@@ -348,10 +352,17 @@ export default class CanvasLodPlugin extends Plugin {
     );
 
     const workspace = this.app.workspace;
-    const sync = () => {
-      if (!this.stopped) attempt('canvas views', () => this.syncViews());
-    };
-    attempt('layout ready', () => workspace.onLayoutReady(sync));
+    const views = new ViewSync(() =>
+      attempt('canvas views', () => this.syncViews()),
+    );
+    this.viewSync = views;
+    const sync = views.request;
+    attempt('layout ready', () =>
+      workspace.onLayoutReady(() => {
+        sync();
+        views.flush();
+      }),
+    );
     attempt('layout change', () =>
       this.registerEvent(workspace.on('layout-change', sync)),
     );
@@ -377,6 +388,7 @@ export default class CanvasLodPlugin extends Plugin {
 
   onunload() {
     this.stopped = true;
+    this.viewSync?.destroy();
     this.updateDrawingWatch(false);
     for (const session of this.sessions.values()) session.destroy();
     this.sessions.clear();
@@ -401,12 +413,12 @@ export default class CanvasLodPlugin extends Plugin {
   }
 
   private syncViews() {
-    const open = new Set(
-      this.app.workspace.getLeavesOfType('canvas').map(l => l.view),
-    );
+    const workspace = this.app.workspace;
+    const active = workspace.getMostRecentLeaf()?.view;
+    const open = new Set(workspace.getLeavesOfType('canvas').map(l => l.view));
     for (const [view, session] of this.sessions) {
       if (open.has(view)) {
-        if (view !== this.currentView()) session.recall?.stop();
+        if (view !== active) session.recall?.stop();
         continue;
       }
       this.sessions.delete(view);

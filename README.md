@@ -259,6 +259,7 @@ Run `npm run dev` to rebuild on save, `npm test` to run the tests, and `npm run 
 
 #### Reproduce checks
 
+- See the [architecture guide (中文)](docs/architecture.zh-CN.md) for module responsibilities. Run `node tools/architecture.mjs --check` to check dependencies or `node tools/architecture.mjs card-editors view-sync` to inspect a module. `npm test` includes the dependency checks.
 - See the [code audit and benchmark results (中文)](docs/code-audit.zh-CN.md) for the workloads, assumptions and limits of the checks.
 - Run the generated tests with `FC_RUNS=5000 FC_SEED=12122026 npm test`. Replay a failing property with its reported seed and path, for example by setting `FC_SEED` and `FC_PATH` when running `node --test --test-name-pattern="…" test-dist/<file>.test.mjs` after a test build.
 - Compare two source trees with `node tools/bench.mjs ../baseline` and `node tools/legacy-bench.mjs ../baseline`. The baseline directory must contain the previous `src/`. The scripts check results before comparing timings and use simulated host objects.
