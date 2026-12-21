@@ -75,10 +75,11 @@ Open **Drawing tools** to choose a pen, arrow, line, or eraser. Circles and unde
 2. Click the pen, underline **first draft**, and press Esc.
 3. Change the phrase to **first rough draft** or narrow the card. The mark follows the text.
 
-**Arrows and lines.** Choose **Arrow** or **Line** and drag on the board. Drag the midpoint to bend the line. Double-click an interior point to remove it.
+**Arrows and lines.** Choose **Arrow** or **Line** and drag on the board. Drag the midpoint to bend the line. Double-click a curved line to show a handle on each segment. Drag a handle to add another bend, or double-click an interior point to remove it.
 
 - Hold Cmd (Mac) or Ctrl (Windows/Linux) near a card edge to attach an endpoint. Hold Shift to draw horizontally or vertically.
-- Turn on **Hand-drawn stroke** for a sketchy outline. Open **More** to change the dash pattern, choose the ends, or straighten a selected line.
+- New lines use **Hand-drawn stroke** by default. Turn it off for a clean outline. Open **More** to choose the ends, change the dash pattern, straighten a line, or adjust the tangents with **Fine adjustment**.
+- Lines from 0.1.6 keep their original look. To use the new brush on an older line, select it and turn **Hand-drawn stroke** off and back on.
 
 Start a pen stroke on a card to make it move with the card. Start on the board to keep it there. New strokes that cross a card edge stay visible and can be erased from either side.
 
@@ -216,7 +217,7 @@ Try the [Japanese and French sample boards](docs/examples/languages/README.md) i
 
 ## Privacy & compatibility
 
-Review scheduling runs locally. Canvas files store ink, drawn lines and arrows, comments, table header settings, card IDs, and nested canvas metadata. Recent colors and a lookup table for linked cards stay on this device. Excalidraw is optional. The interface supports English and Chinese.
+Review scheduling runs locally. Canvas files store ink, drawn lines and arrows, comments, table header settings, card IDs, and nested canvas metadata. Recent colors and a lookup table for linked cards stay on this device. Lines and arrows use Excalidraw’s bundled drawing and math libraries. The separate Excalidraw plugin is optional. The interface supports English and Chinese.
 
 When you link or relink a child canvas, typing in the picker lists vault files once per dialog to find `.canvas` paths. The search does not read file contents.
 

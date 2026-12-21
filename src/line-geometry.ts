@@ -21,6 +21,8 @@ export interface CanvasLine extends LineStyle {
   id: string;
   points: Point[];
   arc?: true;
+  // Absent on 0.1.6 lines. Retain their original brush and tangents on load.
+  sketchSeed?: number;
   from?: Anchor;
   to?: Anchor;
   // Bézier handles are relative to their endpoint, so moving the endpoint
@@ -145,10 +147,12 @@ export function segments(line: CanvasLine) {
       distance(points[0], points[2]) / 4
       ? delta(mul(points[1], 2), mul(add(points[0], points[2]), 0.5))
       : undefined;
+  // Excalidraw repeats the end knots of a smooth stroke.
+  const factor = line.sketchSeed && !arc ? 1 / 6 : 1 / 3;
   const tangent = (i: number): Point => {
     const p = points[i];
-    if (i === 0) return mul(delta(arc ?? points[1], p), 1 / 3);
-    if (i === last) return mul(delta(p, arc ?? points[i - 1]), 1 / 3);
+    if (i === 0) return mul(delta(arc ?? points[1], p), factor);
+    if (i === last) return mul(delta(p, arc ?? points[i - 1]), factor);
     const v = delta(points[i + 1], points[i - 1]);
     if (arc) return mul(v, 1 / 6);
     const bound =
@@ -194,6 +198,27 @@ export function pathData(parts: Segment[], rough = 0) {
   return path;
 }
 
+export function markerCorners(
+  p: Point,
+  handle: Point,
+  other: Point,
+  width: number,
+  bar: boolean,
+  sketch = false,
+) {
+  const v = distance(p, handle) > 0.001 ? delta(handle, p) : delta(other, p);
+  const amount = length(v);
+  if (!amount) return;
+  const size = Math.min(
+    sketch ? 18 + width * 1.4 : 8 + width * 2.4,
+    distance(p, other) * 0.48,
+  );
+  const along = mul(v, size / amount);
+  const side = mul([-along[1], along[0]], sketch ? 0.39 : 0.45);
+  const base = bar ? p : add(p, along);
+  return {a: add(base, side), b: delta(base, side), along, side};
+}
+
 export function headPath(
   kind: End,
   p: Point,
@@ -203,15 +228,9 @@ export function headPath(
   sketch = false,
 ) {
   if (kind === 'none') return '';
-  const v = distance(p, handle) > 0.001 ? delta(handle, p) : delta(other, p);
-  const amount = length(v);
-  if (!amount) return '';
-  const size = Math.min(8 + width * 2.4, distance(p, other) * 0.48);
-  const along = mul(v, size / amount);
-  const side = mul([-along[1], along[0]], 0.45);
-  const base = kind === 'bar' ? p : add(p, along);
-  const a = add(base, side);
-  const b = delta(base, side);
+  const corners = markerCorners(p, handle, other, width, kind === 'bar');
+  if (!corners) return '';
+  const {a, b, along, side} = corners;
   if (kind === 'arrow' && sketch) {
     const wing = add(a, mul(along, 0.07));
     const join = add(p, mul(along, 0.45));

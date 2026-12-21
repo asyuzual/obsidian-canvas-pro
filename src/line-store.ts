@@ -47,6 +47,10 @@ export function validLine(value: unknown): value is CanvasLine {
     return false;
   for (const p of v.points) if (!point(p)) return false;
   return (
+    (v.sketchSeed === undefined ||
+      (Number.isInteger(v.sketchSeed) &&
+        v.sketchSeed > 0 &&
+        v.sketchSeed < 0x7fffffff)) &&
     (v.arc === undefined || v.arc === true) &&
     typeof v.color === 'string' &&
     /^(auto|[1-6]|#[0-9a-f]{6})$/i.test(v.color) &&

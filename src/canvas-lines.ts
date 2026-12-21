@@ -6,11 +6,12 @@ import type {Point} from './text-anchor';
 import {Cleanup, attempt} from './lifecycle';
 import {label} from './language';
 import {sameData} from './json-data';
+import {dragLine, type LineDrag} from './line-edit';
+import {newSketchSeed} from './line-stroke';
 import {LineScene} from './line-scene';
 import {LineStore, validLine} from './line-store';
 import {
   baseStyle,
-  constrain,
   delta,
   distance,
   nearestAnchor,
@@ -35,17 +36,13 @@ interface Board extends InkCanvas {
     box: InkBounds,
   ): Iterable<Partial<Card> & Pick<Card, 'getBBox'>>;
 }
-type Gesture = {
+interface Gesture extends LineDrag {
   file: unknown;
   pointer: number;
-  origin: Point;
   before?: CanvasLine;
-  base: CanvasLine;
   draft: CanvasLine;
-  kind: 'new' | 'move' | 'point' | 'insert' | 'tail' | 'tip';
-  index: number;
   moved: boolean;
-};
+}
 const copyPrefix = 'Canvas Pro line 1\n';
 
 export interface LineSelection {
@@ -79,7 +76,15 @@ export class CanvasLines {
   private selected?: string;
   private file?: unknown;
   private drag?: Gesture;
-  private previous?: {time: number; id: string; kind: string; index: number};
+  private frame?: number;
+  private pending?: PointerEvent;
+  private previous?: {
+    time: number;
+    id: string;
+    kind: string;
+    index: number;
+    at: Point;
+  };
   private scale = 1;
 
   constructor(
@@ -255,7 +260,10 @@ export class CanvasLines {
   }
   private select(line?: CanvasLine, tool?: LineTool) {
     this.tool = tool;
-    if (line?.id !== this.selected) this.scene.precision = false;
+    if (line?.id !== this.selected) {
+      this.scene.precision = false;
+      this.scene.editPoints = false;
+    }
     this.selected = line?.id;
     this.host.classList.toggle('cp-line-drawing', !!tool);
     this.scene.handles(line && this.resolve(line), line ? this.scene.scale : 1);
@@ -278,8 +286,12 @@ export class CanvasLines {
           this.drag
         )
           return;
-        if (line) this.save(line, {...line, ...update});
-        else if (tool) {
+        if (line) {
+          const next = {...line, ...update};
+          if (update.sketch && !next.sketchSeed)
+            next.sketchSeed = newSketchSeed();
+          this.save(line, next);
+        } else if (tool) {
           Object.assign(this.styles[tool], update);
           this.select(undefined, tool);
         }
@@ -337,7 +349,7 @@ export class CanvasLines {
     }
     if (after) {
       this.byId.set(after.id, after);
-      this.paint(after);
+      this.scene.paint(this.resolve(after));
       const {color, width, dash, sketch, smooth, start, end} = after;
       const type = start === 'none' && end === 'none' ? 'line' : 'arrow';
       this.styles[type] = {color, width, dash, sketch, smooth, start, end};
@@ -481,17 +493,23 @@ export class CanvasLines {
     const index = Number(grip?.dataset.index ?? 0);
     const kind = (grip?.dataset.cpHandle ??
       (line ? 'move' : 'new')) as Gesture['kind'];
-    if (grip && line) {
+    if (line) {
       const prev = this.previous;
-      this.previous = {time: e.timeStamp, id: line.id, kind, index};
+      this.previous = {time: e.timeStamp, id: line.id, kind, index, at: origin};
       if (
         prev &&
         prev.id === line.id &&
         prev.kind === kind &&
         prev.index === index &&
-        e.timeStamp - prev.time < 360
+        e.timeStamp - prev.time < 360 &&
+        distance(prev.at, origin) * this.scene.scale < 6
       ) {
         this.previous = undefined;
+        if (kind === 'move' && line.points.length > 2) {
+          this.scene.editPoints = !this.scene.editPoints;
+          this.scene.handles(this.resolve(line));
+          return;
+        }
         const next = {...this.resolve(line)};
         if (kind === 'point' && index > 0 && index < next.points.length - 1) {
           next.points = next.points.filter((_, i) => i !== index);
@@ -506,13 +524,17 @@ export class CanvasLines {
       : {
           ...this.styles[this.tool!],
           id: crypto.randomUUID(),
+          sketchSeed: newSketchSeed(),
           points: [origin, origin],
         };
+    const handle = grip && this.scene.gripPosition(grip);
     this.host.setPointerCapture(e.pointerId);
     this.drag = {
       file: this.board.view.file,
       pointer: e.pointerId,
       origin,
+      precision: this.scene.precision,
+      offset: handle ? delta(handle, origin) : [0, 0],
       before: line,
       base,
       draft: base,
@@ -521,7 +543,7 @@ export class CanvasLines {
       moved: false,
     };
   };
-  private sample(e: PointerEvent) {
+  private sample(e: PointerEvent, preview = true) {
     const g = this.drag;
     if (!g) return;
     if (this.board.readonly || g.file !== this.board.view.file) {
@@ -534,68 +556,43 @@ export class CanvasLines {
     if (!g.moved && distance(g.origin, at) * scale < 3) return;
     g.moved = true;
     this.previous = undefined;
-    const {base, kind, index} = g;
-    const points = base.points.slice();
-    let draft = {...base, points};
-    const last = points.length - 1;
-    const magnetic = e.metaKey || e.ctrlKey;
-    this.scene.highlight();
-    if (kind === 'move') {
-      draft = translated(
-        base,
-        delta(e.shiftKey ? constrain(g.origin, at) : at, g.origin),
-      );
-    } else if (
-      kind === 'new' ||
-      (kind === 'point' && (index === 0 || index === last))
-    ) {
-      const i = kind === 'new' ? last : index;
-      if (kind === 'new' && magnetic) {
-        const source = this.snap(g.origin, scale);
-        if (source) {
-          points[0] = source.point;
-          draft.from = source.anchor;
-        }
-      }
-      const p = e.shiftKey ? constrain(points[i === 0 ? 1 : last - 1], at) : at;
-      const match = magnetic ? this.snap(p, scale) : undefined;
-      const key = i === 0 ? 'from' : 'to';
-      if (match) {
-        points[i] = match.point;
-        draft[key] = match.anchor;
-        this.scene.highlight(match, scale);
-      } else {
-        points[i] = p;
-        delete draft[key];
-      }
-    } else if (kind === 'tail' || kind === 'tip') {
-      draft[kind] = delta(at, points[kind === 'tail' ? 0 : last]);
-    } else if (kind === 'insert') {
-      if (
-        points.length === 2 &&
-        !this.scene.precision &&
-        !base.tip &&
-        !base.tail
-      )
-        draft.arc = true;
-      points.splice(index, 0, at);
-    } else points[index] = at;
+    const {draft, target} = dragLine(
+      g,
+      at,
+      e.shiftKey,
+      e.metaKey || e.ctrlKey ? p => this.snap(p, scale) : undefined,
+    );
     g.draft = draft;
+    if (!preview) return;
+    this.scene.highlight(target, scale);
     this.scene.paint(draft);
-    if (g.before) this.scene.handles(draft, scale);
+    if (g.before) this.scene.handles(draft, scale, true);
   }
   private readonly move = (e: PointerEvent) => {
     if (this.drag?.pointer !== e.pointerId || !(e.buttons & 1)) return;
     this.consume(e);
-    this.sample(e);
+    this.pending = e;
+    if (this.frame !== undefined) return;
+    this.frame = this.win.requestAnimationFrame(() => {
+      const sample = this.pending;
+      this.frame = undefined;
+      this.pending = undefined;
+      if (sample) this.sample(sample);
+    });
   };
+  private stopPreview() {
+    if (this.frame !== undefined) this.win.cancelAnimationFrame(this.frame);
+    this.frame = undefined;
+    this.pending = undefined;
+  }
   private readonly up = (e: PointerEvent) => {
     if (this.drag?.pointer !== e.pointerId) return;
     this.consume(e);
+    this.stopPreview();
     try {
-      this.sample(e);
+      this.sample(e, false);
       const g = this.drag;
-      if (!g?.moved) return;
+      if (!g?.moved || sameData(g.before, g.draft)) return;
       if (
         g.kind === 'new' &&
         distance(g.draft.points[0], g.draft.points[1]) * this.scene.scale < 4
@@ -609,6 +606,7 @@ export class CanvasLines {
     }
   };
   private cancel() {
+    this.stopPreview();
     const g = this.drag;
     this.drag = undefined;
     if (!g) return;

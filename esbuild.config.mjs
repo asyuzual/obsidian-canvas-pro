@@ -49,7 +49,12 @@ if (mode === 'test') {
   const release = mode === 'production';
   const personal = mode === 'personal';
   const prod = release || personal;
-  const license = await readFile('node_modules/ts-fsrs/LICENSE', 'utf8');
+  const notices = await Promise.all(
+    ['ts-fsrs', '@excalidraw/sloppy', '@excalidraw/math'].map(async name => {
+      const text = await readFile('node_modules/' + name + '/LICENSE', 'utf8');
+      return '/*! ' + name + '\n' + text + ' */';
+    }),
+  );
   const ctx = await esbuild.context({
     entryPoints: ['src/main.ts'],
     bundle: true,
@@ -61,7 +66,7 @@ if (mode === 'test') {
       '@lezer/*',
     ],
     plugins: [isolatedScheduler],
-    banner: {js: `/*! ts-fsrs\n${license} */`},
+    banner: {js: notices.join('\n')},
     format: 'cjs',
     target: 'es2020',
     // Obsidian loads its external editor modules through the plugin's

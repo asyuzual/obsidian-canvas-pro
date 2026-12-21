@@ -28,6 +28,8 @@
   },
   "private": true,
   "dependencies": {
+    "@excalidraw/math": "0.18.0-4372494",
+    "@excalidraw/sloppy": "0.18.0-4372494",
     "ts-fsrs": "5.4.2"
   }
 }
