@@ -52,14 +52,25 @@ const report = {
   mostImports: leaders(graph),
   mostImported: leaders(parents),
 };
-// Keep the two lifetime owners small. Feature implementations meet only
-// at the composition site, even when a helper sits between two features.
+// Keep host adapters and the transfer logic independent of the UI.
+// Features in a peer group must also remain independent through helpers.
 function checkBoundaries() {
   const errors = cycles.map(path => 'Cycle: ' + path.join(' -> '));
   const owners = new Map([
     ['view-sync', []],
     ['lifecycle', []],
     ['card-editors', ['src/lifecycle.ts']],
+    ['canvas-method', ['src/lifecycle.ts']],
+    [
+      'nested-transfer',
+      [
+        'src/nested-board.ts',
+        'src/nested-data.ts',
+        'src/nested-extract.ts',
+        'src/child-transfer.ts',
+        'src/parent-history.ts',
+      ],
+    ],
   ]);
   for (const [name, allowed] of owners) {
     const file = 'src/' + name + '.ts';
@@ -68,22 +79,26 @@ function checkBoundaries() {
       if (!allowed.includes(path)) errors.push(name + ' imports ' + path);
     }
   }
-  const peers = new Set(['reading-size', 'card-tables', 'text-selection']);
-  for (const name of peers) {
-    const seen = new Set();
-    function check(file, path) {
-      if (seen.has(file)) return;
-      seen.add(file);
-      for (const child of graph.get(file)) {
-        const next = [...path, short(child)];
-        if (peers.has(short(child)))
-          errors.push('Feature coupling: ' + next.join(' -> '));
-        else check(child, next);
+  for (const peers of [
+    new Set(['reading-size', 'card-tables', 'text-selection']),
+    new Set(['canvas-import', 'ink-store']),
+  ]) {
+    for (const name of peers) {
+      const seen = new Set();
+      function check(file, path) {
+        if (seen.has(file)) return;
+        seen.add(file);
+        for (const child of graph.get(file)) {
+          const next = [...path, short(child)];
+          if (peers.has(short(child)))
+            errors.push('Feature coupling: ' + next.join(' -> '));
+          else check(child, next);
+        }
       }
+      const file = 'src/' + name + '.ts';
+      if (!graph.has(file)) throw Error('Missing module ' + name);
+      check(file, [name]);
     }
-    const file = 'src/' + name + '.ts';
-    if (!graph.has(file)) throw Error('Missing module ' + name);
-    check(file, [name]);
   }
   if (errors.length) throw Error(errors.join('\n'));
 }

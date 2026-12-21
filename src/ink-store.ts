@@ -1,3 +1,4 @@
+import {canObserve, observeMethod} from './canvas-method';
 import {attempt, Cleanup} from './lifecycle';
 import {sameData} from './json-data';
 import {isTextAnchor} from './text-anchor';
@@ -48,13 +49,6 @@ export interface InkCanvas {
 
 type Hook = 'importData' | 'clear' | 'addNode' | 'removeNode';
 
-function canHook(canvas: object, key: Hook) {
-  const descriptor = Object.getOwnPropertyDescriptor(canvas, key);
-  return descriptor
-    ? descriptor.configurable === true
-    : Object.isExtensible(canvas);
-}
-
 export function supportsInkStore(value: unknown): value is InkCanvas {
   const c = value as Partial<InkCanvas> | null;
   return !!(
@@ -70,8 +64,8 @@ export function supportsInkStore(value: unknown): value is InkCanvas {
     typeof c.requestSave === 'function' &&
     typeof c.importData === 'function' &&
     typeof c.clear === 'function' &&
-    canHook(c, 'importData') &&
-    canHook(c, 'clear')
+    canObserve(c, 'importData') &&
+    canObserve(c, 'clear')
   );
 }
 
@@ -328,7 +322,7 @@ export class InkStore {
   private readonly listeners = new Set<Listener>();
   private readonly cleanup = new Cleanup();
   private pending: Set<Owner> | null | undefined;
-  private replacing = false;
+  private replacementDepth = 0;
   private mirrored?: PeerSnapshot;
 
   private readonly waiting = new Map<Owner, WaitingPeer>();
@@ -356,30 +350,22 @@ export class InkStore {
   }
 
   private watch(key: Hook) {
-    const canvas = this.canvas;
-    const original = Object.getOwnPropertyDescriptor(canvas, key);
-    const previous: unknown = Reflect.get(canvas, key);
-    if (typeof previous !== 'function' || !canHook(canvas, key)) {
-      if (key === 'clear' || key === 'importData')
-        throw new Error('Ink cannot watch ' + key);
-      return;
-    }
-    const wrapped = (...args: unknown[]) => {
-      // Includes additive imports and undo, even when they reuse IDs.
-      this.mirrored = undefined;
-      if (this.replacing)
-        return Reflect.apply(previous, canvas, args) as unknown;
-      this.replacing =
-        key === 'clear' || (key === 'importData' && args[1] !== false);
-      try {
-        const result = Reflect.apply(previous, canvas, args) as unknown;
-        const data = args[0];
-        if (key === 'importData') {
-          attempt('verify queued ink', () =>
-            this.reconcile(data, this.replacing),
-          );
-        }
-        if (this.replacing) {
+    const replaces = (replace: boolean) =>
+      key === 'clear' || (key === 'importData' && replace);
+    const installed = observeMethod(this.canvas, key, this.cleanup, {
+      before: (_, replace) => {
+        this.mirrored = undefined;
+        if (replaces(replace)) this.replacementDepth++;
+      },
+      after: (data, replace, completed) => {
+        const whole = replaces(replace);
+        if (whole) this.replacementDepth--;
+        // Ignore nested clear/add/remove during a full import. A failed
+        // native operation must release the guard without publishing ink.
+        if (!completed || this.replacementDepth) return;
+        if (key === 'importData')
+          attempt('verify queued ink', () => this.reconcile(data, whole));
+        if (whole) {
           this.cancelWaiting();
           this.invalidate(null);
         } else if (key === 'importData') {
@@ -388,22 +374,10 @@ export class InkStore {
           if (key === 'removeNode') this.cancelPeer(data.id);
           this.invalidate(data.id);
         }
-        return result;
-      } finally {
-        this.replacing = false;
-      }
-    };
-    Object.defineProperty(canvas, key, {
-      configurable: true,
-      writable: true,
-      value: wrapped,
+      },
     });
-    this.cleanup.add(() => {
-      if (Object.getOwnPropertyDescriptor(canvas, key)?.value !== wrapped)
-        return;
-      if (original) Object.defineProperty(canvas, key, original);
-      else Reflect.deleteProperty(canvas, key);
-    });
+    if (!installed && (key === 'clear' || key === 'importData'))
+      throw new Error('Ink cannot watch ' + key);
   }
 
   private imported(data: unknown) {

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import fc from 'fast-check';
 import type {CanvasData, CanvasFileData} from 'obsidian/canvas';
-import {extractPlan} from './nested-extract';
+import {extractionCounts, extractPlan} from './nested-extract';
 import {check} from './property';
 
 const box = {x: 0, y: 0, width: 180, height: 100};
@@ -147,6 +147,11 @@ void test('partitioning keeps every edge exactly once, including loops and paral
           e => selected.has(e.fromNode) || selected.has(e.toNode),
         );
         assert.equal(crossing, rewired.length);
+        assert.deepEqual(extractionCounts(source, selected), {
+          nodes: child.nodes.length,
+          internal: child.edges.length,
+          crossing,
+        });
         assert.deepEqual(
           parent.edges,
           outside.map(e => {

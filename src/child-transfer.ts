@@ -67,3 +67,35 @@ export function appendCards(raw: string, incoming: CanvasData) {
   for (const edge of incoming.edges) child.edges.push(edge);
   return JSON.stringify(child, null, '\t');
 }
+
+/** Appending and compensating are both writes. The same path and the same
+ * bytes may now belong to a replacement file, even while process is waiting. */
+export function existingChild<File extends {path: string}>(
+  vault: {
+    getAbstractFileByPath(path: string): unknown;
+    read(file: File): Promise<string>;
+    process(file: File, change: (raw: string) => string): Promise<string>;
+  },
+  file: File,
+  path: string,
+) {
+  const current = () =>
+    file.path === path && vault.getAbstractFileByPath(path) === file;
+  async function verify(expected: string) {
+    if ((await vault.read(file)) !== expected || !current())
+      throw Error('Child changed');
+  }
+  async function replace(
+    expected: string,
+    next: string,
+    allowed: () => boolean,
+  ) {
+    if (!current()) throw Error('Destination changed');
+    await vault.process(file, raw => {
+      if (raw !== expected || !current() || !allowed())
+        throw Error('Destination changed');
+      return next;
+    });
+  }
+  return {current, verify, replace};
+}

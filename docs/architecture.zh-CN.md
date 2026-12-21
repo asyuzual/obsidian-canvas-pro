@@ -78,7 +78,7 @@
 | 高亮、评论和表格 | [text-selection](../src/text-selection.ts)、[margin-panel](../src/margin-panel.ts)、[card-tables](../src/card-tables.ts) | 选择范围、评论草稿、表头状态与撤销记录 |
 | 卡片菜单与外观 | [card-menu](../src/card-menu.ts)、[card-actions](../src/card-actions.ts)、[color-menu](../src/color-menu.ts)、[zen](../src/zen.ts) | 命令可用性、数据变更、颜色记忆与临时聚焦 |
 | 原生连线 | [direction-menu](../src/direction-menu.ts)、[edge-actions](../src/edge-actions.ts) | 操作 Obsidian 的边，和自由绘制的箭头分开 |
-| 子画布 | [nested-canvas](../src/nested-canvas.ts)、[nested-preview](../src/nested-preview.ts)、[child-transfer](../src/child-transfer.ts) | 导航、只读预览、跨文件移动 |
+| 子画布 | [nested-canvas](../src/nested-canvas.ts)、[nested-preview](../src/nested-preview.ts)、[nested-transfer](../src/nested-transfer.ts) | 导航、只读预览、跨文件移动 |
 | 卡片链接与嵌入 | [card-links](../src/card-links.ts)、[card-addresses](../src/card-addresses.ts)、[card-embed](../src/card-embed.ts) | 卡片身份、地址、可见时更新预览 |
 | 复习 | [recall](../src/recall.ts)、[recall-memory](../src/recall-memory.ts) | 临时遮挡、长期复习进度 |
 | Excalidraw 绘图 | [canvas-drawing](../src/canvas-drawing.ts)、[drawing-save](../src/drawing-save.ts) | 外部插件可选，文件和恢复路径独立 |
@@ -97,7 +97,8 @@
 
 - 从插件入口可达的内部模块形成运行时导入环。
 - `view-sync` 或 `lifecycle` 引入其他运行时依赖，或 `card-editors` 引入 `lifecycle` 以外的运行时依赖。
-- 排版、表格、文字选区三个模块中的任意两个直接或间接导入对方。
+- 排版、表格、文字选区三个模块中的任意两个直接或间接导入对方。导入监听与笔迹存储之间也执行这项检查。
+- `canvas-method` 依赖具体功能，或 `nested-transfer` 直接导入菜单、界面等允许列表以外的实现。
 
 | 要验证的规则 | 可以复现的检查 |
 | --- | --- |
@@ -117,11 +118,33 @@
 
 本轮在 Obsidian 1.15.1 的独立测试库中验证。排版初始化失败时，高亮与表头更改均可保存并读回。三个画布切换 12 次，视图同步从 24 次降到 12 次。开启 Excalidraw 按钮时，按钮检查从 72 次降到 36 次，关闭时为 0 次。切页后立即执行的 8 次评论命令都作用于目标画布。这些次数只衡量重复工作量，不能直接换算为操作提速比例。
 
-### 后续候选
+## 第四课 · 一张卡移动到另一个文件，什么时候算成功？
 
-**画布数据变更监听。** [canvas-import](../src/canvas-import.ts) 为多个功能共享导入通知，[ink-store](../src/ink-store.ts) 单独包装了部分相同的宿主方法。它们关心的操作时机不同。后续先记录导入、撤销、删除、清空和插件重载的顺序，再判断能否共享。此次只合并工作区视图通知。
+把卡片 A 拖入子画布。用户只做了一个手势，插件却要依次写两个文件。若子文件写好后母文件保存失败，哪一份可以安全撤回？
 
-**P2 · 子画布跨文件移动。** [nested-canvas](../src/nested-canvas.ts) 同时组织菜单、导航和移动事务。先把保存、校验、失败回滚的顺序写成测试，再让同一段流程负责拖入和提取。保留写入前后的完整性检查。检查的代价要和数据丢失的风险一起评估。
+| 步骤 | 谁负责 | 必须守住的规则 |
+| --- | --- | --- |
+| 选择、命名和拖放 | [nested-canvas](../src/nested-canvas.ts) 和 [child-drop](../src/child-drop.ts) | 入口、文件和选区必须与开始时一致。命名框只计算预览数量 |
+| 生成计划 | [nested-extract](../src/nested-extract.ts) | 原图保持完整。每条连线只保留一次。第一笔写入前允许沿用最新节点顺序，其他内容必须一致 |
+| 协调两个文件 | [nested-transfer](../src/nested-transfer.ts) | 先写并读回子文件，再更新母画布、保存并读回母文件，最后再验子文件。成功后才迁移链接 |
+| 修改已有子文件 | [child-transfer](../src/child-transfer.ts) | 追加和回滚都检查路径、文件对象、预期内容和当前写入条件。在实际写入回调内再次核对身份 |
+| 恢复原图 | [nested-data](../src/nested-data.ts) 和 [parent-history](../src/parent-history.ts) | 不能覆盖后来编辑。无法安全恢复时尝试另存恢复副本 |
+
+**答案取决于目标文件的来历。** 新建子画布时，保留创建好的文件。拖入已有子画布时，只有母画布的内存和磁盘都与原快照一致，且子文件仍是本次追加的版本，才能撤掉追加。条件不明时保留副本并提醒核对。原生撤销仍只恢复母画布。
+
+两个文件无法同时原子提交。写入回调能防住等待过程中同路径文件被替换的情况，无法保证回调结束后的磁盘写入或进程崩溃时两个文件始终同步。
+
+**大组移动。** 首次确定选区和写子文件前各展开一次。中间核对选区和节点对象。若第一笔写入前只变了节点顺序，按最新叠放顺序规划移动。正文、坐标、扩展字段或连线有变化时停止。第一笔写入后仍严格比较母画布快照，保留原有历史与读回检查。
+
+**试着找一个反例。** 把同一路径上的子文件换成内容完全相同的新文件。仅比较文件名和内容的实现会误改新文件。[子文件测试](../src/child-transfer.test.ts) 会在调用前和等待中分别替换对象。[移动测试](../src/nested-transfer.test.ts) 覆盖排序、确认成员、历史刷新、保存失败和回滚，另用[分图测试](../src/nested-extract.test.ts) 验证对话框数量与实际计划一致。
+
+## 第五课 · 两个功能都监听导入，谁负责卸载？
+
+同一画布的同一方法只安装一个[共用监听器](../src/canvas-method.ts)。[导入通知](../src/canvas-import.ts) 负责更新预览和标记，[笔迹存储](../src/ink-store.ts) 独立处理整板替换、追加和跨窗格笔迹。原生方法只执行一次。整板替换触发的内部清空和添加不会被误当作单独的笔迹操作。原生方法抛错时，异常照常交给调用方。
+
+**最小反例。** 先安装笔迹，再安装导入监听。新增一张卡后，先卸载笔迹，最后卸载导入。旧实现可能把已卸载的笔迹包装重新装回去。现在每个模块只撤销自己的订阅，最后一个订阅者退出时才恢复原生方法。其他插件后来装上的方法保持原样。
+
+[监听器属性测试](../src/canvas-import.test.ts) 随机组合安装与退出顺序、异步间隔、追加、撤销、删除、清空和异常，比较原生调用记录、幸存模块收到的事件以及最终的方法描述符。这里只共享宿主入口，工作区标签切换仍由 [ViewSync](../src/view-sync.ts) 负责。
 
 ### 三个新功能验收问题
 

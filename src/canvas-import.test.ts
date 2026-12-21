@@ -262,3 +262,152 @@ void test('direct deletes and clear release previews even on hosts with importDa
       },
     ),
   ));
+
+void test('ink and import subscribers can leave in either order without changing native calls', () =>
+  check(
+    fc.asyncProperty(
+      fc.boolean(),
+      fc.boolean(),
+      fc.boolean(),
+      fc.array(fc.constantFrom('add', 'undo', 'remove', 'clear', 'throw'), {
+        minLength: 1,
+        maxLength: 16,
+      }),
+      async (inkFirst, stopInkFirst, gap, actions) => {
+        const calls: string[] = [];
+        const events: string[] = [];
+        const item = {id: 'a'};
+        const failure = Error('native');
+        const board = {
+          data: {},
+          nodes: new Map(),
+          view: {file: {}},
+          readonly: false,
+          history: {data: []},
+          requestPushHistory: {run() {}},
+          pushHistory() {},
+          getData() {
+            return {};
+          },
+          requestSave() {},
+          clear() {
+            calls.push('clear');
+          },
+          addNode(node: typeof item) {
+            calls.push('add ' + node.id);
+          },
+          removeNode(node: typeof item) {
+            calls.push('remove ' + node.id);
+          },
+          importData(input: typeof item | null, replace = true) {
+            assert.equal(this, board);
+            calls.push('import');
+            if (!input) throw failure;
+            if (replace) this.clear();
+            this.addNode(input);
+            return 42;
+          },
+        };
+        const original = Object.getOwnPropertyDescriptors(board);
+        const ink = () => {
+          const store = new InkStore(board);
+          store.subscribe(() => events.push('ink'));
+          return () => store.destroy();
+        };
+        const imports = () =>
+          onCanvasImport(board, () => events.push('import'));
+        const stopFirst = inkFirst ? ink() : imports();
+        const stopSecond = inkFirst ? imports() : ink();
+        const stopInk = inkFirst ? stopFirst : stopSecond;
+        const stopImport = inkFirst ? stopSecond : stopFirst;
+        for (const action of actions) {
+          switch (action) {
+            case 'throw':
+              assert.throws(
+                () => board.importData(null),
+                e => e === failure,
+              );
+              assert.deepEqual(calls, ['import']);
+              break;
+            case 'clear':
+              board.clear();
+              assert.deepEqual(calls, ['clear']);
+              break;
+            case 'remove':
+              board.removeNode(item);
+              assert.deepEqual(calls, ['remove a']);
+              break;
+            default:
+              assert.equal(board.importData(item, action === 'undo'), 42);
+              assert.deepEqual(
+                calls,
+                action === 'undo'
+                  ? ['import', 'clear', 'add a']
+                  : ['import', 'add a'],
+              );
+          }
+          calls.length = 0;
+          await Promise.resolve();
+          assert.equal(
+            events.filter(e => e === 'ink').length,
+            action === 'throw' ? 0 : 1,
+          );
+          assert.ok(events.includes('import'));
+          events.length = 0;
+        }
+        (stopInkFirst ? stopInk : stopImport)();
+        if (gap) await Promise.resolve();
+        board.importData(item, false);
+        await Promise.resolve();
+        assert.deepEqual(events, [stopInkFirst ? 'import' : 'ink']);
+        board.clear();
+        (stopInkFirst ? stopImport : stopInk)();
+        events.length = 0;
+        await Promise.resolve();
+        assert.deepEqual(events, []);
+        assert.deepEqual(Object.getOwnPropertyDescriptors(board), original);
+      },
+    ),
+  ));
+
+void test('subscribers mounted during an import cannot inherit that operation', () => {
+  const received: string[] = [];
+  let change = () => {};
+  const board = {
+    importData() {
+      change();
+      return 'native result';
+    },
+    clear() {},
+    nodes: new Map(),
+    data: {},
+    view: {file: {}},
+    readonly: false,
+    history: {data: []},
+    requestPushHistory: {run() {}},
+    pushHistory() {},
+    getData() {
+      return {};
+    },
+    requestSave() {},
+  };
+  const descriptor = Object.getOwnPropertyDescriptor(board, 'importData');
+  const store = new InkStore(board);
+  const stop = onCanvasImport(board, () => received.push('removed'));
+  let unsubscribe: () => void = () => {};
+  change = () => {
+    stop();
+    unsubscribe = onCanvasImport(board, () => received.push('new'));
+    change = () => {};
+  };
+  assert.equal(board.importData(), 'native result');
+  assert.deepEqual(received, []);
+  board.importData();
+  assert.deepEqual(received, ['new']);
+  unsubscribe();
+  store.destroy();
+  assert.deepEqual(
+    Object.getOwnPropertyDescriptor(board, 'importData'),
+    descriptor,
+  );
+});

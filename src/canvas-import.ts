@@ -1,3 +1,4 @@
+import {observeMethod} from './canvas-method';
 import {attempt, Cleanup} from './lifecycle';
 
 type Listener = (input: unknown, replace: boolean) => void;
@@ -14,37 +15,7 @@ function after(
   notify: Listener,
   cleanup: Cleanup,
 ) {
-  const descriptor = Object.getOwnPropertyDescriptor(target, key);
-  if (descriptor ? !descriptor.configurable : !Object.isExtensible(target))
-    return false;
-  const previous: unknown = Reflect.get(target, key);
-  if (typeof previous !== 'function') return false;
-  const wrapped = function (this: unknown, ...args: unknown[]) {
-    try {
-      return Reflect.apply(previous, this, args) as unknown;
-    } finally {
-      attempt('import notification', () => notify(args[0], args[1] !== false));
-    }
-  };
-  Object.defineProperty(target, key, {
-    configurable: true,
-    writable: true,
-    value: wrapped,
-  });
-  const restore = () => {
-    if (Object.getOwnPropertyDescriptor(target, key)?.value !== wrapped)
-      return false;
-    if (descriptor) Object.defineProperty(target, key, descriptor);
-    else Reflect.deleteProperty(target, key);
-    return true;
-  };
-  cleanup.add(() => {
-    // Arrow history can wrap applyHistory later and unwind after us on
-    // unload. Retry once, without replacing another plugin's live wrapper.
-    if (!restore())
-      queueMicrotask(() => attempt('restore import hook', restore));
-  });
-  return true;
+  return observeMethod(target, key, cleanup, {after: notify});
 }
 
 function install(board: object) {

@@ -52,6 +52,23 @@ function redirect(
   edge[end] = entryId;
 }
 
+/** The name dialog only needs counts. Build and validate both graphs once
+ * after confirmation, when the final path and stacking order are known. */
+export function extractionCounts(
+  source: CanvasData,
+  selected: ReadonlySet<string>,
+) {
+  let internal = 0;
+  let crossing = 0;
+  for (const edge of source.edges) {
+    const from = selected.has(edge.fromNode);
+    const to = selected.has(edge.toNode);
+    if (from && to) internal++;
+    else if (from !== to) crossing++;
+  }
+  return {nodes: selected.size, internal, crossing};
+}
+
 /** Work on a detached snapshot. Native import may mutate its argument, and
  * the caller still needs the exact original for conflict checks and undo. */
 export function extractPlan(
