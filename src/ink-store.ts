@@ -1,3 +1,4 @@
+import {supportsDrawingStore, type DrawingStoreHost} from './drawing-host';
 import {canObserve, observeMethod} from './canvas-method';
 import {attempt, Cleanup} from './lifecycle';
 import {sameData} from './json-data';
@@ -31,17 +32,8 @@ interface InkNode {
   setData(data: JsonRecord): void;
 }
 
-export interface InkCanvas {
-  data: JsonRecord;
+export interface InkCanvas extends DrawingStoreHost {
   nodes: ReadonlyMap<string, InkNode>;
-  view: {file: unknown};
-  readonly: boolean;
-  history: {data: unknown[]; replace?(snapshot: JsonRecord): void};
-  requestPushHistory: {run(): void};
-  pushHistory(data: JsonRecord): void;
-  getData(): JsonRecord;
-  requestSave(pushHistory?: boolean): void;
-  importData(...args: unknown[]): unknown;
   clear(): void;
   addNode?(node: {id: string}): void;
   removeNode?(node: {id: string}): void;
@@ -50,21 +42,11 @@ export interface InkCanvas {
 type Hook = 'importData' | 'clear' | 'addNode' | 'removeNode';
 
 export function supportsInkStore(value: unknown): value is InkCanvas {
-  const c = value as Partial<InkCanvas> | null;
-  return !!(
-    c &&
-    isRecord(c.data) &&
-    c.view &&
-    typeof c.nodes?.get === 'function' &&
+  if (!supportsDrawingStore(value)) return false;
+  const c = value as InkCanvas;
+  return (
     typeof c.nodes[Symbol.iterator] === 'function' &&
-    Array.isArray(c.history?.data) &&
-    typeof c.requestPushHistory?.run === 'function' &&
-    typeof c.getData === 'function' &&
-    typeof c.pushHistory === 'function' &&
-    typeof c.requestSave === 'function' &&
-    typeof c.importData === 'function' &&
     typeof c.clear === 'function' &&
-    canObserve(c, 'importData') &&
     canObserve(c, 'clear')
   );
 }

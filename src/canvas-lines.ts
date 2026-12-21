@@ -1,7 +1,11 @@
 import {Notice} from 'obsidian';
-import type {InkCanvas} from './ink-store';
+import {
+  supportsDrawingStore,
+  supportsPointerInput,
+  type DrawingStoreHost,
+  type DrawingSurface,
+} from './drawing-host';
 import type {InkBounds} from './ink-boundary';
-import type {CanvasInk} from './canvas-ink';
 import type {Point} from './text-anchor';
 import {Cleanup, attempt} from './lifecycle';
 import {label} from './language';
@@ -27,11 +31,11 @@ interface Card {
   nodeEl: HTMLElement;
   getBBox(): InkBounds;
 }
-interface Board extends InkCanvas {
-  canvasEl: HTMLElement;
-  wrapperEl: HTMLElement;
-  isHoldingSpace?: boolean;
-  deselectAll?(): void;
+export function supportsLines(value: unknown): value is Board {
+  return supportsDrawingStore(value) && supportsPointerInput(value);
+}
+
+interface Board extends DrawingStoreHost, DrawingSurface {
   getIntersectingNodes?(
     box: InkBounds,
   ): Iterable<Partial<Card> & Pick<Card, 'getBBox'>>;
@@ -87,10 +91,7 @@ export class CanvasLines {
   };
   private scale = 1;
 
-  constructor(
-    private readonly board: Board,
-    ink?: CanvasInk,
-  ) {
+  constructor(private readonly board: Board) {
     this.host = board.wrapperEl;
     this.win = this.host.ownerDocument.defaultView!;
     try {
@@ -109,13 +110,6 @@ export class CanvasLines {
         }
       });
       this.cleanup.add(() => this.pins.disconnect());
-      if (ink) {
-        ink.eraseLine = (x, y) => this.erase(x, y);
-        this.cleanup.add(() => {
-          ink.eraseLine = undefined;
-        });
-        this.exitInk = () => ink.stop();
-      }
       const abort = new this.win.AbortController();
       const capture = {capture: true, signal: abort.signal};
       this.cleanup.add(() => abort.abort());
@@ -174,6 +168,18 @@ export class CanvasLines {
     }
   }
   private exitInk?: () => void;
+
+  connectInk(ink: {
+    stop(): void;
+    eraseLine?: (x: number, y: number) => boolean;
+  }) {
+    ink.eraseLine = (x, y) => this.erase(x, y);
+    this.cleanup.add(() => {
+      ink.eraseLine = undefined;
+    });
+    this.exitInk = () => ink.stop();
+  }
+
   private blocked() {
     return (
       this.board.readonly ||

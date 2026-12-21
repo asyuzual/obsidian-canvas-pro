@@ -1,4 +1,4 @@
-import type {InkCanvas} from './ink-store';
+import type {DrawingStoreHost} from './drawing-host';
 import {onCanvasImport} from './canvas-import';
 import {sameData} from './json-data';
 import {attempt} from './lifecycle';
@@ -108,7 +108,7 @@ export class LineStore {
   private readonly stop: () => void;
   private queued = false;
   constructor(
-    private board: InkCanvas,
+    private board: DrawingStoreHost,
     private refresh: () => void,
   ) {
     this.stop = onCanvasImport(board, () => {

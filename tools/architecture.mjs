@@ -59,6 +59,8 @@ function checkBoundaries() {
   const owners = new Map([
     ['view-sync', []],
     ['lifecycle', []],
+    ['session-sync', ['src/lifecycle.ts']],
+    ['drawing-host', ['src/canvas-method.ts']],
     ['card-editors', ['src/lifecycle.ts']],
     ['canvas-method', ['src/lifecycle.ts']],
     [
@@ -82,6 +84,7 @@ function checkBoundaries() {
   for (const peers of [
     new Set(['reading-size', 'card-tables', 'text-selection']),
     new Set(['canvas-import', 'ink-store']),
+    new Set(['canvas-lines', 'canvas-ink']),
   ]) {
     for (const name of peers) {
       const seen = new Set();

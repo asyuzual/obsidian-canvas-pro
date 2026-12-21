@@ -1,5 +1,5 @@
 import {canUseCards} from './card-actions';
-import {watchImportedCards} from './canvas-import';
+import {watchImportedCards, type InitialCards} from './canvas-import';
 import {attempt} from './lifecycle';
 
 export const STICKY = 'canvas-lod-sticky';
@@ -40,7 +40,11 @@ function render(card: Card, data = card.getData()) {
 
 /** Canvas reuses node elements for undo/redo. Reapply the saved flag after
  * imports, including pasted cards, without observing pan, zoom or saves. */
-export function installCardBorders(value: unknown, onChange?: () => void) {
+export function installCardBorders(
+  value: unknown,
+  onChange?: () => void,
+  initial?: InitialCards,
+) {
   const canvas = value as Board;
   if (
     mounted.has(canvas) ||
@@ -61,7 +65,11 @@ export function installCardBorders(value: unknown, onChange?: () => void) {
   };
   mounted.set(canvas, notify);
   try {
-    stop = watchImportedCards(canvas, render, notify);
+    stop = watchImportedCards(
+      canvas,
+      (card, read) => render(card, read(card)),
+      {changed: notify, initial},
+    );
     return dispose;
   } catch (error) {
     dispose();

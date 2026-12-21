@@ -94,12 +94,63 @@ export function onCanvasImport(board: object, listener: Listener) {
   };
 }
 
-/** Only the first mount needs to enumerate existing cards. */
+function readCard<T>(card: {getData(): T}): Readonly<T> {
+  return card.getData();
+}
+
+type Visit = (id: string, read: typeof readCard) => void;
+
+/** Batch only the first read-only preview pass. The snapshot lives for one
+ * card, never across imports, retries or editor changes. */
+export class InitialCards {
+  private visitors: Set<Visit> | undefined = new Set();
+  private nodes?: ReadonlyMap<string, {id: string}>;
+
+  add(nodes: ReadonlyMap<string, {id: string}>, visit: Visit) {
+    if (!this.visitors || (this.nodes && this.nodes !== nodes)) return;
+    this.nodes = nodes;
+    this.visitors.add(visit);
+    const visitors = this.visitors;
+    return () => visitors.delete(visit);
+  }
+
+  flush() {
+    const {nodes, visitors} = this;
+    this.nodes = undefined;
+    this.visitors = undefined;
+    if (!nodes || !visitors) return;
+    try {
+      for (const {id} of nodes.values()) {
+        let current: object | undefined;
+        let snapshot: unknown;
+        function read<T>(card: {getData(): T}): T {
+          if (current !== card) {
+            snapshot = card.getData();
+            current = card;
+          }
+          return snapshot as T;
+        }
+        for (const visit of visitors)
+          attempt('initial card', () => visit(id, read));
+      }
+    } finally {
+      visitors.clear();
+    }
+  }
+}
+
 export function watchImportedCards<T extends {id: string}>(
   board: {nodes: ReadonlyMap<string, T>},
-  render: (card: T) => void,
-  changed?: (replace: boolean) => void,
-  missing?: (id: string) => void,
+  render: (card: T, read: typeof readCard) => void,
+  {
+    changed,
+    missing,
+    initial,
+  }: {
+    changed?: (replace: boolean) => void;
+    missing?: (id: string) => void;
+    initial?: InitialCards;
+  } = {},
 ) {
   function refresh(input?: unknown) {
     const data = input as {nodes?: {id: string}[]} | undefined;
@@ -108,15 +159,24 @@ export function watchImportedCards<T extends {id: string}>(
       : board.nodes.values();
     for (const {id} of entries) {
       const card = board.nodes.get(id);
-      if (card) attempt('imported card', () => render(card));
+      if (card) attempt('imported card', () => render(card, readCard));
       else if (missing) attempt('removed card', () => missing(id));
     }
   }
-  refresh();
-  return onCanvasImport(board, (input, replace) => {
+  const cancel = initial?.add(board.nodes, (id, read) => {
+    const card = board.nodes.get(id);
+    if (card) render(card, read);
+  });
+  if (!cancel) refresh();
+  const stop = onCanvasImport(board, (input, replace) => {
     refresh(input);
     changed?.(replace);
   });
+  if (!cancel) return stop;
+  return () => {
+    cancel();
+    stop();
+  };
 }
 
 interface Card {
@@ -127,9 +187,12 @@ interface Card {
 export function watchMarginNotes(
   value: unknown,
   mark: (id: string, notes: unknown) => void,
+  initial?: InitialCards,
 ) {
   const board = value as {nodes: ReadonlyMap<string, Card>};
-  return watchImportedCards(board, card =>
-    mark(card.id, card.getData().canvasLodMarginNotes),
+  return watchImportedCards(
+    board,
+    (card, read) => mark(card.id, read(card).canvasLodMarginNotes),
+    {initial},
   );
 }

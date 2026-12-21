@@ -47,9 +47,12 @@ export function installDrawingToolbar(
   app: App,
   host: HTMLElement,
   menu: HTMLElement | undefined,
-  ink?: CanvasInk,
-  lines?: CanvasLines,
+  initialInk?: CanvasInk,
+  initialLines?: CanvasLines,
 ) {
+  let ink = initialInk;
+  let lines = initialLines;
+  let selection: LineSelection | undefined;
   const cleanup = new Cleanup();
   let active: Tool | undefined;
   let last: Tool = ink ? 'pen' : 'arrow';
@@ -76,7 +79,8 @@ export function installDrawingToolbar(
       )
     : undefined;
   if (button) inkIcon(button, penPath);
-  const render = (tool?: Tool, selection?: LineSelection) => {
+  const render = (tool?: Tool, state?: LineSelection) => {
+    selection = state;
     active = tool;
     button?.setAttribute('aria-expanded', String(!!tool));
     button?.setAttribute('aria-pressed', String(!!tool));
@@ -125,11 +129,13 @@ export function installDrawingToolbar(
         selection.change,
         selection,
       );
-    else if (ink)
-      closeTray = styleControls(app, row, panel, ink.penStyle, update => {
-        Object.assign(ink.penStyle, update);
+    else if (ink) {
+      const style = ink.penStyle;
+      closeTray = styleControls(app, row, panel, style, update => {
+        Object.assign(style, update);
         render('pen');
       });
+    }
   };
   render();
   // Close only the options when drawing begins. The tool remains active.
@@ -140,22 +146,29 @@ export function installDrawingToolbar(
   const doc = host.ownerDocument;
   doc.addEventListener('pointerdown', collapse, true);
   cleanup.add(() => doc.removeEventListener('pointerdown', collapse, true));
-  if (ink)
-    ink.onToolChange = tool => {
-      if (tool) lines?.exit();
-      if (tool || active === 'eraser' || active === 'pen') render(tool);
-    };
-  if (lines)
-    lines.onSelection = state => {
-      if (state || active === 'arrow' || active === 'line')
-        render(state?.tool, state);
-    };
+  // A delayed tool joins the existing toolbar without ending a gesture.
+  function connect(pen?: CanvasInk, arrows?: CanvasLines) {
+    ink = pen;
+    lines = arrows;
+    if (ink)
+      ink.onToolChange = tool => {
+        if (tool) lines?.exit();
+        if (tool || active === 'eraser' || active === 'pen') render(tool);
+      };
+    if (lines)
+      lines.onSelection = state => {
+        if (state || active === 'arrow' || active === 'line')
+          render(state?.tool, state);
+      };
+    if (active) render(active, selection);
+  }
+  connect(ink, lines);
   cleanup.add(() => {
     if (ink) ink.onToolChange = undefined;
     if (lines) lines.onSelection = undefined;
     bar?.remove();
   });
-  return () => cleanup.dispose();
+  return {connect, destroy: () => cleanup.dispose()};
 }
 
 function styleControls(

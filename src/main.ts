@@ -1,3 +1,4 @@
+import {refreshSession} from './session-sync';
 import {trackReviewSources} from './recall-source';
 import {installCardEmbeds} from './card-embed';
 import {RecoveryModal} from './comment-recovery-modal';
@@ -417,21 +418,16 @@ export default class CanvasLodPlugin extends Plugin {
     const active = workspace.getMostRecentLeaf()?.view;
     const open = new Set(workspace.getLeavesOfType('canvas').map(l => l.view));
     for (const [view, session] of this.sessions) {
-      if (open.has(view)) {
-        if (view !== active) session.recall?.stop();
-        continue;
-      }
+      if (open.has(view)) continue;
       this.sessions.delete(view);
-      session.destroy();
+      attempt('closed canvas', () => session.destroy());
     }
     for (const view of open) {
       attempt('canvas view', () => {
         const host = getHost(view);
         const session = this.sessions.get(view);
         if (session?.matches(host)) {
-          session.retryMissing();
-          session.comments?.sync();
-          session.nested?.sync();
+          refreshSession(session, view === active);
           return;
         }
         this.sessions.delete(view);

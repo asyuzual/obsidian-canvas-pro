@@ -2,7 +2,7 @@ import type {Text} from '@codemirror/state';
 import {HeaderWriter, tableState} from './table-state';
 import type {EditorView, ViewUpdate} from '@codemirror/view';
 import {Notice} from 'obsidian';
-import {watchImportedCards} from './canvas-import';
+import {watchImportedCards, type InitialCards} from './canvas-import';
 import {label} from './language';
 import {attempt, Cleanup} from './lifecycle';
 import {cardPreview} from './native-zoom';
@@ -79,7 +79,7 @@ function clear(root: Element | null) {
 
 // Obsidian renders only the visible sections of long notes. Match by source
 // line, never by the order of the DOM nodes currently in the viewport.
-function previewTables(board: Board) {
+function previewTables(board: Board, initial?: InitialCards) {
   function watch(card: Card) {
     const win = card.nodeEl.ownerDocument.defaultView!;
     let frame = 0;
@@ -132,8 +132,7 @@ function previewTables(board: Board) {
     watches.delete(id);
     entry?.destroy();
   }
-  function refresh(card: Card) {
-    const data = card.getData();
+  function refresh(card: Card, data = card.getData()) {
     const current = watches.get(card.id);
     if (
       data.type !== 'text' ||
@@ -151,13 +150,16 @@ function previewTables(board: Board) {
   }
   const stop = watchImportedCards(
     board,
-    refresh,
-    replace => {
-      if (!replace) return;
-      for (const [id, entry] of watches)
-        if (board.nodes.get(id) !== entry.card) forget(id);
+    (card, read) => refresh(card, read(card)),
+    {
+      changed: replace => {
+        if (!replace) return;
+        for (const [id, entry] of watches)
+          if (board.nodes.get(id) !== entry.card) forget(id);
+      },
+      missing: forget,
+      initial,
     },
-    forget,
   );
   return {
     refresh,
@@ -191,7 +193,7 @@ function insertGrid(view: EditorView, model?: ReturnType<typeof tableState>) {
   return view.state.doc.lineAt(cursor).number - 1;
 }
 
-export function installCardTables(value: unknown) {
+export function installCardTables(value: unknown, initial?: InitialCards) {
   const board = value as Board;
   if (
     !board?.wrapperEl ||
@@ -202,7 +204,7 @@ export function installCardTables(value: unknown) {
     typeof board.requestPushHistory?.run !== 'function'
   )
     return null;
-  const preview = previewTables(board);
+  const preview = previewTables(board, initial);
 
   function attach(node: HTMLElement, frame: HTMLIFrameElement) {
     const source = Array.from(board.selection).find(c => c.nodeEl === node);

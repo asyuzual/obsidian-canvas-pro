@@ -3,6 +3,7 @@ import {test} from 'node:test';
 import fc from 'fast-check';
 import {check} from './property';
 import {
+  InitialCards,
   onCanvasImport,
   watchImportedCards,
   watchMarginNotes,
@@ -235,12 +236,14 @@ void test('direct deletes and clear release previews even on hosts with importDa
             watched.add(card.id);
             renders++;
           },
-          replace => {
-            if (!replace) return;
-            reconciles++;
-            for (const id of watched) if (!nodes.has(id)) watched.delete(id);
+          {
+            changed: replace => {
+              if (!replace) return;
+              reconciles++;
+              for (const id of watched) if (!nodes.has(id)) watched.delete(id);
+            },
+            missing: id => watched.delete(id),
           },
-          id => watched.delete(id),
         );
         assert.equal(renders, ids.length);
         for (const n of ids.slice(1)) {
@@ -411,3 +414,139 @@ void test('subscribers mounted during an import cannot inherit that operation', 
     descriptor,
   );
 });
+
+void test('initial previews share one read per card, then imports always read fresh data', t => {
+  const warnings = t.mock.method(console, 'warn', () => {});
+  check(
+    fc.property(
+      fc.array(fc.integer({min: 0, max: 31}), {minLength: 1, maxLength: 25}),
+      fc.integer({min: 0, max: 2}),
+      fc.boolean(),
+      (values, broken, replace) => {
+        warnings.mock.resetCalls();
+        const initial = new InitialCards();
+        let reads = 0;
+        function card(id: string, value: number) {
+          return {
+            id,
+            value,
+            getData() {
+              reads++;
+              return {value: this.value};
+            },
+          };
+        }
+        const nodes = new Map(
+          values.map((n, i) => [String(i), card(String(i), n)]),
+        );
+        const board = {
+          nodes,
+          importData(data: unknown, replace: boolean) {
+            return {data, replace};
+          },
+        };
+        const seen = [[], [], []] as number[][];
+        const stops = seen.map((out, i) =>
+          watchImportedCards(
+            board,
+            (node, read) => {
+              const data = read(node);
+              if (i === broken) throw Error('renderer');
+              out.push(data.value);
+            },
+            {initial},
+          ),
+        );
+        const cancel = watchImportedCards(
+          board,
+          () => assert.fail('disposed'),
+          {initial},
+        );
+        cancel();
+        initial.flush();
+        initial.flush();
+        assert.equal(reads, values.length);
+        assert.equal(warnings.mock.callCount(), values.length);
+        const id = String(values.length - 1);
+        if (replace) nodes.set(id, card(id, 42));
+        else nodes.get(id)!.value = 42;
+        board.importData({nodes: [{id}]}, false);
+        assert.equal(reads, values.length + 3);
+        seen.forEach((out, i) =>
+          assert.deepEqual(out, i === broken ? [] : [...values, 42]),
+        );
+        stops.forEach(stop => stop());
+      },
+    ),
+  );
+});
+
+void test('a replacement during mount or a failing getter cannot poison the next reader', t => {
+  const warnings = t.mock.method(console, 'warn', () => {});
+  check(
+    fc.property(fc.boolean(), fc.boolean(), (fail, replace) => {
+      warnings.mock.resetCalls();
+      const initial = new InitialCards();
+      let calls = 0;
+      const id = 'same';
+      const nodes = new Map([
+        [
+          id,
+          {
+            id,
+            getData() {
+              if (++calls === 1 && fail) throw Error('temporary');
+              return {value: 1};
+            },
+          },
+        ],
+      ]);
+      const results: number[] = [];
+      const a = watchImportedCards(
+        {nodes},
+        (node, read) => {
+          try {
+            results.push(read(node).value);
+          } finally {
+            if (replace) nodes.set(id, {id, getData: () => ({value: 2})});
+          }
+        },
+        {initial},
+      );
+      const b = watchImportedCards(
+        {nodes},
+        (node, read) => results.push(read(node).value),
+        {initial},
+      );
+      initial.flush();
+      assert.deepEqual(results, [...(fail ? [] : [1]), replace ? 2 : 1]);
+      assert.equal(warnings.mock.callCount(), Number(fail));
+      b();
+      a();
+    }),
+  );
+});
+
+void test('a late preview reads current cards immediately, even after an empty first pass', () =>
+  check(
+    fc.property(fc.array(fc.integer(), {maxLength: 24}), values => {
+      const initial = new InitialCards();
+      const nodes = new Map(
+        values.map((value, index) => [
+          String(index),
+          {id: String(index), getData: () => value},
+        ]),
+      );
+      initial.flush();
+      const seen: number[] = [];
+      const stop = watchImportedCards(
+        {nodes},
+        (card, read) => seen.push(read(card)),
+        {initial},
+      );
+      assert.deepEqual(seen, values);
+      initial.flush();
+      assert.deepEqual(seen, values);
+      stop();
+    }),
+  ));

@@ -1,3 +1,4 @@
+import {supportsPointerInput, type DrawingSurface} from './drawing-host';
 import {attempt, Cleanup} from './lifecycle';
 import {label} from './language';
 import {InkLayer} from './ink-layer';
@@ -5,28 +6,12 @@ import type {InkCanvas as LayerCanvas} from './ink-layer';
 import {InkStore, supportsInkStore} from './ink-store';
 import type {InkCanvas, InkStroke} from './ink-store';
 
-type Board = InkCanvas &
-  LayerCanvas & {
-    wrapperEl: HTMLElement;
-    cardMenuEl?: HTMLElement;
-    isHoldingSpace?: boolean;
-    deselectAll?(): void;
-  };
+type Board = InkCanvas & LayerCanvas & DrawingSurface;
 
 export type InkTool = 'pen' | 'eraser';
 
 export function supportsInk(value: unknown): value is Board {
-  const c = value as Partial<Board> | undefined;
-  return (
-    supportsInkStore(value) &&
-    !!(
-      c?.canvasEl?.ownerDocument?.defaultView &&
-      c.wrapperEl?.parentElement &&
-      typeof c.wrapperEl.setPointerCapture === 'function' &&
-      typeof c.wrapperEl.hasPointerCapture === 'function' &&
-      typeof c.wrapperEl.releasePointerCapture === 'function'
-    )
-  );
+  return supportsInkStore(value) && supportsPointerInput(value);
 }
 
 /** Capture ink before Canvas sees a card drag. Wheel, secondary buttons and

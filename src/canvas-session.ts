@@ -1,11 +1,11 @@
 import {installDrawingToolbar} from './line-toolbar';
-import {CanvasLines} from './canvas-lines';
+import {CanvasLines, supportsLines} from './canvas-lines';
 import {embedControls, refreshCardEmbeds} from './card-embed';
 import {installCloneGuard} from './card-links';
 import {Notice, type App, type FileView, type View} from 'obsidian';
 import {CanvasDrawings, supportsDrawing} from './canvas-drawing';
 import {CanvasInk, supportsInk} from './canvas-ink';
-import {onCanvasImport, watchMarginNotes} from './canvas-import';
+import {InitialCards, onCanvasImport, watchMarginNotes} from './canvas-import';
 import {installCardTables} from './card-tables';
 import {installCardBorders} from './card-borders';
 import {installCodePreview} from './code-preview';
@@ -121,9 +121,10 @@ export class CanvasSession extends Features {
       this.comments = textTools?.comments;
       return textTools;
     });
+    const initial = new InitialCards();
     let tables: ReturnType<typeof installCardTables>;
     this.mount(label('表格', 'Tables'), () => {
-      tables = installCardTables(canvas);
+      tables = installCardTables(canvas, initial);
       return tables;
     });
     this.mount(label('排版', 'Typography'), () => {
@@ -143,7 +144,7 @@ export class CanvasSession extends Features {
       });
     });
     this.mount(label('评论标记', 'Comment markers'), () =>
-      textTools ? watchMarginNotes(canvas, textTools.mark) : null,
+      textTools ? watchMarginNotes(canvas, textTools.mark, initial) : null,
     );
     this.mount(label('评论栏', 'Comments'), () => {
       const canvasView = view as FileView;
@@ -158,8 +159,9 @@ export class CanvasSession extends Features {
     });
     let toolbar: ReturnType<typeof installSelectionTools>;
     this.mount(label('卡片边框和背景', 'Card borders and backgrounds'), () =>
-      installCardBorders(canvas, () => toolbar?.refresh()),
+      installCardBorders(canvas, () => toolbar?.refresh(), initial),
     );
+    attempt('card previews', () => initial.flush());
     this.mount('Zen', () => {
       this.zen = installZen(canvas, host.wrapper);
       toolbar?.refresh();
@@ -180,25 +182,33 @@ export class CanvasSession extends Features {
     this.mount(label('便签', 'Sticky notes'), () =>
       installStickyTool(canvas, host.menu),
     );
+    let drawingBar: ReturnType<typeof installDrawingToolbar> | undefined;
+    const connectTools = () => {
+      if (this.lines && this.ink) this.lines.connectInk(this.ink);
+      attempt('drawing tools', () => drawingBar?.connect(this.ink, this.lines));
+    };
     this.mount(label('批注', 'Ink'), () => {
       if (!supportsInk(canvas)) return null;
       this.ink = new CanvasInk(canvas, message => new Notice(message));
+      connectTools();
       return this.ink;
     });
     this.mount(label('箭头和线段', 'Arrows and lines'), () => {
-      if (!supportsInk(canvas)) return null;
-      this.lines = new CanvasLines(canvas, this.ink);
+      if (!supportsLines(canvas)) return null;
+      this.lines = new CanvasLines(canvas);
+      connectTools();
       return this.lines;
     });
     this.mount(label('绘图工具栏', 'Drawing toolbar'), () => {
-      if (!supportsInk(canvas) || (!this.ink && !this.lines)) return null;
-      return installDrawingToolbar(
+      if (!host.wrapper || (!this.ink && !this.lines)) return null;
+      drawingBar = installDrawingToolbar(
         app,
-        canvas.wrapperEl,
-        canvas.cardMenuEl,
+        host.wrapper,
+        host.menu,
         this.ink,
         this.lines,
       );
+      return drawingBar;
     });
     this.mount(label('Excalidraw 绘图', 'Excalidraw drawings'), () => {
       if (!supportsDrawing(canvas)) return null;
