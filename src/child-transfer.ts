@@ -16,6 +16,7 @@ export function appendCards(raw: string, incoming: CanvasData) {
       throw Error('Duplicate ID');
     used.add(id);
   };
+  const residents = new Set<string>();
   function check(graph: CanvasData) {
     const ids = new Set<string>();
     for (const node of graph.nodes) {
@@ -28,11 +29,20 @@ export function appendCards(raw: string, incoming: CanvasData) {
     }
     for (const edge of graph.edges) {
       reserve(edge.id);
-      if (!ids.has(edge.fromNode) || !ids.has(edge.toNode))
+      // A second drop can reconnect an incoming card to an earlier one.
+      // Reject orphan edges and edges unrelated to this transfer.
+      const from = ids.has(edge.fromNode);
+      const to = ids.has(edge.toNode);
+      if (
+        (!from && !to) ||
+        (!from && !residents.has(edge.fromNode)) ||
+        (!to && !residents.has(edge.toNode))
+      )
         throw Error('Dangling edge');
     }
   }
   check(child);
+  for (const card of child.nodes) residents.add(card.id);
   check(incoming);
   if (!incoming.nodes.length) throw Error('Empty selection');
   let left = Infinity;

@@ -1,4 +1,5 @@
-import {savedCards, type Lookup} from './card-embed-data';
+import {savedCards} from './card-embed-data';
+import type {CardIndex} from './card-addresses';
 
 interface FileVersion {
   path: string;
@@ -9,7 +10,7 @@ interface Entry {
   file: FileVersion;
   mtime: number;
   size: number;
-  lookup: Promise<Lookup>;
+  lookup: Promise<CardIndex>;
 }
 
 // These limits refer to source file sizes, not a heap size estimate. The
@@ -32,7 +33,7 @@ export class SavedCardIndexes<F extends FileVersion> {
     this.bytes -= entry.size;
   }
 
-  get(file: F): Promise<Lookup> {
+  get(file: F, read = this.read): Promise<CardIndex> {
     const {
       path,
       stat: {mtime, size},
@@ -44,7 +45,7 @@ export class SavedCardIndexes<F extends FileVersion> {
       return hit.lookup;
     }
     this.invalidate(path);
-    const lookup = this.read(file).then(savedCards);
+    const lookup = read(file).then(savedCards);
     if (!Number.isSafeInteger(size) || size < 0 || size > maxBytes)
       return lookup;
     for (const oldest of this.entries.keys()) {

@@ -1,3 +1,4 @@
+import {trackReviewSources} from './recall-source';
 import {installCardEmbeds} from './card-embed';
 import {RecoveryModal} from './comment-recovery-modal';
 import {registerLinks} from './card-links';
@@ -194,6 +195,7 @@ export default class CanvasLodPlugin extends Plugin {
       name: label('恢复评论草稿', 'Recover comment drafts'),
       callback: () => new RecoveryModal(this.app).open(),
     });
+    attempt('review sources', () => trackReviewSources(this));
     void this.memory.load();
     void this.loadEditorExtensions();
     this.directions = attempt('line direction menu', () =>

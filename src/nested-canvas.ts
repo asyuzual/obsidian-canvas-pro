@@ -1,3 +1,4 @@
+import {recallSource} from './recall-source';
 import {rehome} from './card-links';
 import {watchChildDrop} from './child-drop';
 import {appendCards} from './child-transfer';
@@ -490,7 +491,16 @@ class NestedCanvas {
     const ids = () => new Set(selected(c, true).map(n => n.id));
     const selection = before ? ids() : new Set<string>();
     const entry = newEntry(c, source + '.canvas');
-    const plan = before && extractPlan(before, selection, entry, source);
+    const plan =
+      before &&
+      extractPlan(
+        before,
+        selection,
+        entry,
+        source,
+        false,
+        recallSource(app, source),
+      );
     const current = () => {
       if (!this.ready(file) || file.path !== source) return false;
       if (!before) return true;
@@ -598,7 +608,14 @@ class NestedCanvas {
     c.requestPushHistory.run();
     if (!current()) throw Error('Selection changed');
     const before = structuredClone(c.getData());
-    const plan = extractPlan(before, ids, entry, sourcePath, true);
+    const plan = extractPlan(
+      before,
+      ids,
+      entry,
+      sourcePath,
+      true,
+      recallSource(app, sourcePath),
+    );
     const original = await app.vault.read(child);
     const data = appendCards(original, plan.child);
     let written = false;

@@ -225,3 +225,20 @@ export function tableInsertion(doc: Text, at: number) {
     line: doc.lineAt(at).number - 1 + prefix.length,
   };
 }
+
+/** Standalone MarkdownRenderer surfaces have no section metadata. Match
+ * complete tables in source order, excluding examples inside code blocks. */
+export function tableLines(markdown: string) {
+  const lines = markdown.split(/\r?\n/);
+  const result: number[] = [];
+  let fence = '';
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].trim();
+    const delimiter = /^(`{3,}|~{3,})/.exec(line)?.[1];
+    if (fence) {
+      if (delimiter?.startsWith(fence) && line === delimiter) fence = '';
+    } else if (delimiter) fence = delimiter;
+    else if (line.includes('|') && divider(lines[i + 1] ?? '')) result.push(i);
+  }
+  return result;
+}

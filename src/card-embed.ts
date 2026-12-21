@@ -8,9 +8,11 @@ import {
   type TFile,
 } from 'obsidian';
 import type {AllCanvasNodeData} from 'obsidian/canvas';
-import {cardAddress, observeAddresses} from './card-links';
+import {directory} from './card-links';
 import {embedId} from './card-link-data';
-import {SavedCardIndexes} from './card-embed-cache';
+import {paintTable} from './card-tables';
+import {sameHeaders, tableLines} from './table-headers';
+import {watchMissingEmbeds} from './missing-embeds';
 import {excerpt, liveCards, type Lookup} from './card-embed-data';
 import {PreviewFiles} from './nested-preview-files';
 import type {NestedBoard} from './nested-board';
@@ -73,11 +75,7 @@ export function refreshCardEmbeds(app: App, path?: string) {
 type Display = (card?: AllCanvasNodeData) => void;
 
 class Sources {
-  readonly mounted = new Set<CardEmbed>();
   private readonly unresolved = new Map<string, Set<Display>>();
-  private readonly saved = new SavedCardIndexes<TFile>(file =>
-    this.app.vault.cachedRead(file),
-  );
   readonly files = new PreviewFiles<Lookup>(path => this.read(path));
 
   constructor(
@@ -97,11 +95,10 @@ class Sources {
         return liveCards(node => board.nodes.get(node)?.getData());
       }
     }
-    return this.saved.get(file);
+    return directory(this.app).saved.get(file);
   }
 
   invalidate(path: string) {
-    this.saved.invalidate(path);
     this.files.invalidate(path);
   }
 
@@ -130,11 +127,6 @@ class Sources {
       release();
       forget();
     };
-  }
-
-  refresh() {
-    for (const item of this.mounted)
-      attempt('relocate card embed', () => item.subscribe());
   }
 }
 
@@ -210,7 +202,11 @@ class CardEmbed extends Component {
 
   // Check ancestry only after insertion so a self-reference stays a link.
   onload() {
-    this.sources.mounted.add(this);
+    this.register(
+      directory(this.sources.app).addresses.watch(this.id, () =>
+        this.subscribe(),
+      ),
+    );
     const win = this.containerEl.ownerDocument.defaultView!;
     const observer = new win.IntersectionObserver(entries => {
       const visible = entries[entries.length - 1]?.isIntersecting;
@@ -235,7 +231,7 @@ class CardEmbed extends Component {
 
   onunload() {
     this.visible = false;
-    this.sources.mounted.delete(this);
+
     this.unsubscribe();
     this.rendered = undefined;
     this.frame.remove();
@@ -248,7 +244,8 @@ class CardEmbed extends Component {
 
   subscribe() {
     if (!this.visible) return;
-    const address = cardAddress(this.sources.app, this.id);
+    const state = directory(this.sources.app);
+    const address = state.addresses.get(this.id);
     const path = address?.path ?? this.file.path;
     if (this.stop && path === this.path && this.node === address?.node) return;
     this.unsubscribe();
@@ -259,7 +256,22 @@ class CardEmbed extends Component {
       path,
       this.id,
       this.node ?? this.resolved,
-      card => this.show(card),
+      card => {
+        if (card) {
+          this.show(card);
+          if (!address) state.addresses.set(this.id, {path, node: card.id});
+          return;
+        }
+        const handle = this.stop;
+        void state
+          .resolve(this.id, this.file.path)
+          .then(match => {
+            if (handle === this.stop && match.path === path) this.show();
+          })
+          .catch(() => {
+            if (handle === this.stop) this.show();
+          });
+      },
     );
   }
 
@@ -289,7 +301,8 @@ class CardEmbed extends Component {
       this.path === this.lastPath &&
       data?.color === this.last?.color &&
       data?.title === this.last?.title &&
-      data?.markdown === this.last?.markdown
+      data?.markdown === this.last?.markdown &&
+      sameHeaders(data?.headers ?? [], this.last?.headers ?? [])
     )
       return;
     const replaceBody =
@@ -324,7 +337,29 @@ class CardEmbed extends Component {
           'canvas-lod-embedded-preset',
         );
     }
+    if (!replaceBody) this.paint();
     this.renderBody();
+  }
+
+  private paint() {
+    const surface = this.body.firstElementChild;
+    if (!surface || !this.last) return;
+    const tables = Array.from(
+      surface.querySelectorAll<HTMLElement>('table'),
+    ).filter(
+      t =>
+        t.closest('.canvas-lod-embedded') === this.frame &&
+        t.closest('.internal-embed') === this.frame.closest('.internal-embed'),
+    );
+    if (!tables.length) return;
+    const lines = tableLines(this.last.markdown);
+    const headers = new Map(this.last.headers?.map(h => [h.line, h]));
+    tables.forEach((t, i) =>
+      paintTable(
+        t,
+        lines.length === tables.length ? headers.get(lines[i]) : undefined,
+      ),
+    );
   }
 
   // Keep heading, color and source current while folded. Only the latest
@@ -345,9 +380,13 @@ class CardEmbed extends Component {
       surface,
       this.path,
       part,
-    ).catch(() => {
-      if (this.rendered === part) surface.setText(data.markdown);
-    });
+    )
+      .then(() => {
+        if (this.rendered === part && this.last?.headers?.length) this.paint();
+      })
+      .catch(() => {
+        if (this.rendered === part) surface.setText(data.markdown);
+      });
   }
 }
 
@@ -383,14 +422,16 @@ export function installCardEmbeds(plugin: Plugin, open: OpenCard) {
     app.workspace.trigger(eventName);
   });
   app.workspace.trigger(eventName, mount);
-  observeAddresses(plugin, () => sources.refresh());
+  watchMissingEmbeds(
+    plugin,
+    (el, file, id) => new CardEmbed(sources, el, file, id),
+  );
   const changed = (file: {path: string}) => sources.invalidate(file.path);
   plugin.registerEvent(app.vault.on('modify', changed));
   plugin.registerEvent(app.vault.on('delete', changed));
   plugin.registerEvent(app.vault.on('create', changed));
   plugin.registerEvent(
     app.vault.on('rename', (file, old) => {
-      if (!('extension' in file) || /\.canvas$/i.test(old)) sources.refresh();
       sources.invalidate(old);
       changed(file);
     }),

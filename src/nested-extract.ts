@@ -60,6 +60,7 @@ export function extractPlan(
   entry: CanvasFileData,
   sourcePath: string,
   existing = false,
+  recallSource = sourcePath,
 ): {parent: CanvasData; child: CanvasData; crossing: number} {
   if (
     !Array.isArray(source.nodes) ||
@@ -117,7 +118,7 @@ export function extractPlan(
     if (node.type === 'text') {
       // Keep the original FSRS identity across successive extractions.
       if (node.canvasLodRecallSource === undefined)
-        node.canvasLodRecallSource = sourcePath;
+        node.canvasLodRecallSource = recallSource;
       else if (!canvasPath(node.canvasLodRecallSource))
         throw new Error('Invalid recall source');
     }
@@ -136,6 +137,20 @@ export function extractPlan(
     const from = selected.has(edge.fromNode);
     const to = selected.has(edge.toNode);
     if (from !== to) {
+      // The other endpoint may have crossed this same portal on an
+      // earlier drop. Peel off exactly one hop, retaining deeper paths.
+      const other = from ? 'toNode' : 'fromNode';
+      const key = from ? 'canvasLodToNodes' : 'canvasLodFromNodes';
+      const route: unknown = edge[key];
+      if (existing && edge[other] === portal.id && route !== undefined) {
+        if (!Array.isArray(route) || !route.length || !route.every(identifier))
+          throw Error('Invalid return route');
+        edge[other] = route[0];
+        if (route.length > 1) edge[key] = route.slice(1);
+        else delete edge[key];
+        child.edges.push(edge);
+        continue;
+      }
       redirect(edge, from, portal.id);
       crossing++;
     }

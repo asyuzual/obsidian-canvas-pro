@@ -169,7 +169,7 @@ export class CanvasSession extends Features {
       return this.drawings;
     });
     this.mount(label('原地复习', 'Active Recall'), () => {
-      this.recall = installRecall(canvas, memory);
+      this.recall = installRecall(canvas, memory, app);
       return this.recall;
     });
     this.mount(label('子画布', 'Child canvases'), () => {

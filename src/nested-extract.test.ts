@@ -257,3 +257,39 @@ void test('dropping on an existing child preserves its position, prior cards, ID
       );
     }),
   ));
+
+void test('separate drops into the same canvas restore both endpoints exactly once', () =>
+  check(
+    fc.property(
+      fc.boolean(),
+      fc.string(),
+      fc.array(fc.uuid(), {maxLength: 4}),
+      (reverse, label, route) => {
+        const original = fixture();
+        const edge = {
+          id: 'edge',
+          fromNode: 't',
+          toNode: 'f',
+          label,
+          color: '1',
+          fromSide: 'right' as const,
+          toSide: 'left' as const,
+          ...(route.length ? {canvasLodFromNodes: route} : {}),
+        };
+        original.edges = [
+          edge,
+          {id: 'self', fromNode: entry.id, toNode: entry.id},
+        ];
+        original.nodes.push(entry);
+        let parent = original;
+        let raw = '{}';
+        for (const id of reverse ? ['f', 't'] : ['t', 'f']) {
+          const plan = extractPlan(parent, new Set([id]), entry, path, true);
+          raw = appendCards(raw, plan.child);
+          parent = plan.parent;
+        }
+        assert.deepEqual(parent.edges, [original.edges[1]]);
+        assert.deepEqual((JSON.parse(raw) as CanvasData).edges, [edge]);
+      },
+    ),
+  ));

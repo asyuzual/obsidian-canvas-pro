@@ -1,3 +1,5 @@
+import {recallSource} from './recall-source';
+import type {App} from 'obsidian';
 import {Notice} from 'obsidian';
 import {label} from './language';
 import {Cleanup, attempt} from './lifecycle';
@@ -61,6 +63,7 @@ function restore(mark: HTMLElement) {
 }
 
 function begin(
+  app: App,
   board: RecallBoard,
   memory: RecallMemory,
   due: boolean,
@@ -194,18 +197,22 @@ function begin(
   const cards = reviewCards(board, selection);
   function addCards(elements?: Iterable<HTMLElement>) {
     for (const node of cards(elements)) {
-      addHighlights(node, file?.path ?? '', (mark, key, previous) => {
-        if (previous) legacy.set(key, previous);
-        hasHighlights = true;
-        if (due && !schedules.has(key)) {
-          if (!memory.due(key, previous)) return;
-          schedules.set(key, memory.snapshot(key, previous));
-        }
-        mark.classList.add(CLOZE);
-        mark.setAttribute('role', 'button');
-        mark.tabIndex = 0;
-        marks.set(mark, key);
-      });
+      addHighlights(
+        node,
+        file ? recallSource(app, file.path) : '',
+        (mark, key, previous) => {
+          if (previous) legacy.set(key, previous);
+          hasHighlights = true;
+          if (due && !schedules.has(key)) {
+            if (!memory.due(key, previous)) return;
+            schedules.set(key, memory.snapshot(key, previous));
+          }
+          mark.classList.add(CLOZE);
+          mark.setAttribute('role', 'button');
+          mark.tabIndex = 0;
+          marks.set(mark, key);
+        },
+      );
     }
   }
   const nodes = '.canvas-node';
@@ -298,7 +305,7 @@ function begin(
   });
 }
 
-export function installRecall(value: unknown, memory: RecallMemory) {
+export function installRecall(value: unknown, memory: RecallMemory, app: App) {
   const board = value as RecallBoard;
   const wrapper = board?.wrapperEl;
   const layer = board?.canvasEl;
@@ -340,7 +347,7 @@ export function installRecall(value: unknown, memory: RecallMemory) {
     round = new Cleanup();
     button?.setAttribute('aria-pressed', 'true');
     try {
-      begin(board, memory, due, stop, round, selection);
+      begin(app, board, memory, due, stop, round, selection);
     } catch (err) {
       stop();
       throw err;

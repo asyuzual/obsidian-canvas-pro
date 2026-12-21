@@ -64,7 +64,7 @@ export function updateCardTables(update: ViewUpdate) {
   if (handler) attempt('update tables', () => handler(update));
 }
 
-function paint(table: HTMLElement, header?: TableHeader) {
+export function paintTable(table: HTMLElement, header?: TableHeader) {
   table.classList.toggle('canvas-lod-table-body', header?.row === false);
   table.classList.toggle('canvas-lod-table-column', header?.column === true);
 }
@@ -74,7 +74,7 @@ function clear(root: Element | null) {
     ?.querySelectorAll<HTMLElement>(
       'table.canvas-lod-table-body,table.canvas-lod-table-column',
     )
-    .forEach(table => paint(table));
+    .forEach(table => paintTable(table));
 }
 
 // Obsidian renders only the visible sections of long notes. Match by source
@@ -106,7 +106,8 @@ function previewTables(board: Board) {
         if (!el?.classList.contains('el-table') || !preview.contains(el))
           continue;
         const table = el.querySelector<HTMLElement>(':scope > table');
-        if (table) paint(table, start ? byLine.get(start.line) : undefined);
+        if (table)
+          paintTable(table, start ? byLine.get(start.line) : undefined);
       }
     }
     const refresh = () => {
@@ -337,7 +338,7 @@ export function installCardTables(value: unknown) {
       )) {
         const line = text.lineAt(view.posAtDOM(table)).number - 1;
         const header = byLine.get(line);
-        paint(table, header);
+        paintTable(table, header);
         if (
           table.contains(doc.activeElement) ||
           (cursor >= line && cursor <= line + table.rows.length)

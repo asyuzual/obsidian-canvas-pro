@@ -1,4 +1,11 @@
-import {Notice, type App, type Plugin, type View} from 'obsidian';
+import {
+  Notice,
+  type App,
+  type Plugin,
+  type TFile,
+  type WorkspaceLeaf,
+  type View,
+} from 'obsidian';
 import type {AllCanvasNodeData} from 'obsidian/canvas';
 import {label} from './language';
 import {attempt} from './lifecycle';
@@ -6,7 +13,6 @@ import {canvasFile} from './nested-history';
 import type {NestedNavigation} from './nested-navigation';
 import type {NativeCard, NestedBoard} from './nested-board';
 import {
-  type Address,
   assignIdentity,
   cardLink,
   cardEmbed,
@@ -14,59 +20,62 @@ import {
   identity,
   ownsAddress,
   protocol,
-  validAddress,
+  validCanvasPath,
   validLinkId,
 } from './card-link-data';
 
-const cacheKey = 'canvas-lod:card-links:1';
-const indexes = new WeakMap<App, Map<string, Address>>();
+import {
+  Addresses,
+  AmbiguousCard,
+  Navigations,
+  bindHistory,
+  findAddress,
+  Pending,
+} from './card-addresses';
+import {SavedCardIndexes} from './card-embed-cache';
 
-function index(app: App) {
-  let map = indexes.get(app);
-  if (!map) {
-    map = new Map();
-    const raw: unknown = attempt(
-      'card link cache',
-      () => app.loadLocalStorage(cacheKey) as unknown,
+class Directory {
+  readonly addresses: Addresses;
+  readonly saved: SavedCardIndexes<TFile>;
+  readonly pending = new Pending<NativeCard, AllCanvasNodeData>();
+  constructor(private app: App) {
+    this.addresses = new Addresses(
+      app,
+      () =>
+        new Notice(
+          label(
+            '卡片地址暂时只在本次会话有效。',
+            'Card locations could only be cached for this session.',
+          ),
+        ),
     );
-    if (Array.isArray(raw))
-      for (const row of raw as unknown[]) {
-        if (Array.isArray(row) && validLinkId(row[0]) && validAddress(row[1]))
-          map.set(row[0], row[1]);
-      }
-    indexes.set(app, map);
+    this.saved = new SavedCardIndexes(file => app.vault.cachedRead(file));
   }
-  return map;
+  async lookup(path: string) {
+    const file = this.app.vault.getFileByPath(path);
+    if (!file || file.extension.toLowerCase() !== 'canvas') return;
+    return this.saved.get(file);
+  }
+  async resolve(id: string, path: string) {
+    const cached = this.addresses.get(id);
+    const paths = cached && cached.path !== path ? [cached.path, path] : [path];
+    const match = await findAddress(id, paths, p => this.lookup(p));
+    if (!match) throw Error('Card not found');
+    if (this.addresses.get(id) !== cached) {
+      const current = this.addresses.get(id);
+      if (current?.path !== match.path || current.node !== match.node)
+        throw Error('Address changed');
+    }
+    this.addresses.set(id, match);
+    return match;
+  }
 }
 
-// Notify mounted embeds only after the address book has been updated.
-const listeners = new WeakMap<App, () => void>();
-
-export function observeAddresses(plugin: Plugin, refresh: () => void) {
-  listeners.set(plugin.app, refresh);
-  plugin.register(() => {
-    if (listeners.get(plugin.app) === refresh) listeners.delete(plugin.app);
-  });
-}
-
-export function cardAddress(app: App, id: string) {
-  return index(app).get(id);
-}
-
-function persist(app: App) {
-  attempt('refresh card addresses', () => listeners.get(app)?.());
-  if (
-    !attempt('save card addresses', () => {
-      app.saveLocalStorage(cacheKey, [...index(app)]);
-      return true;
-    })
-  )
-    new Notice(
-      label(
-        '卡片地址暂时只在本次会话有效。',
-        'Card locations could only be cached for this session.',
-      ),
-    );
+const directories = new WeakMap<App, Directory>();
+export function directory(app: App) {
+  let state = directories.get(app);
+  if (!state) directories.set(app, (state = new Directory(app)));
+  return state;
 }
 
 // Called only after the destination and the parent have both been verified.
@@ -76,18 +85,15 @@ export function rehome(
   nodes: AllCanvasNodeData[],
   source = path,
 ) {
-  let changed = false;
   for (const data of nodes) {
     const id = identity(data);
     if (!id) continue;
-    const map = index(app);
+    const map = directory(app).addresses;
     const prior = map.get(id);
     if (!ownsAddress(prior, source, data.id)) continue;
     if (prior?.path === path && prior.node === data.id) continue;
     map.set(id, {path, node: data.id});
-    changed = true;
   }
-  if (changed) persist(app);
 }
 
 type Clone = (
@@ -148,6 +154,66 @@ export function canEmbed(value: unknown) {
   return !!data && data.type !== 'group' && canLink(value);
 }
 
+async function ensureIdentity(
+  app: App,
+  board: NestedBoard,
+  card: NativeCard,
+  file: TFile,
+) {
+  const state = directory(app);
+  const path = file.path;
+  const current = () =>
+    board.view.file === file && file.path === path && selected(board) === card;
+  if (!current()) throw Error('Changed');
+  const old = identity(card.getData());
+  const prior = old && state.addresses.get(old);
+  let id = old;
+  // A rename missed while disabled leaves a stale cache. Only split the
+  // identity if the previous owner still exists (undo or a copied file).
+  if (old && prior && !ownsAddress(prior, path, card.id)) {
+    const other = await state.lookup(prior.path);
+    if (other?.ambiguous?.(old)) throw Error('Ambiguous ownership');
+    if (other?.(old)) id = undefined;
+  }
+  if (!current() || identity(card.getData()) !== old)
+    throw Error('Stale source');
+  if (id) {
+    const disk = await state.lookup(path);
+    if (!current() || identity(card.getData()) !== id) throw Error('Changed');
+    if (disk?.ambiguous?.(id)) throw Error('Duplicate UUID');
+    if (disk?.(id, card.id)) {
+      state.addresses.set(id, {path, node: card.id});
+      return card.getData();
+    }
+  }
+  if (board.readonly) throw Error('Locked');
+  board.requestPushHistory.run();
+  if (!current() || board.readonly || identity(card.getData()) !== old)
+    throw Error('Changed');
+  if (!id) {
+    id = crypto.randomUUID();
+    card.setData(assignIdentity(card.getData(), id));
+  }
+  if (identity(card.getData()) !== id) throw Error('Missing ID');
+  // Identity is metadata, not a separate undo step. The same branch also
+  // retries a failed write when only the live node has the UUID.
+  board.requestSave(false);
+  await board.view.save();
+  state.saved.invalidate(path);
+  const disk = await state.saved.get(file, () => app.vault.read(file));
+  if (
+    !disk(id, card.id) ||
+    board.view.file !== file ||
+    file.path !== path ||
+    board.nodes.get(card.id) !== card ||
+    identity(card.getData()) !== id
+  )
+    throw Error('Unconfirmed link');
+  bindHistory(board.history, card.getData(), old);
+  state.addresses.set(id, {path, node: card.id});
+  return card.getData();
+}
+
 export async function copyLink(app: App, value: unknown, embed = false) {
   const board = value as NestedBoard;
   try {
@@ -163,34 +229,15 @@ export async function copyLink(app: App, value: unknown, embed = false) {
       );
       return false;
     }
-    let data = card.getData();
-    const id = identity(data);
-    // A restored copy left by a native undo may share both IDs with
-    // the moved card. Never redirect already issued links to that copy.
-    if (!id || !ownsAddress(index(app).get(id), file.path, data.id)) {
-      if (board.readonly) throw Error('Locked');
-      board.requestPushHistory.run();
-      if (
-        board.view.file !== file ||
-        board.readonly ||
-        selected(board) !== card
-      )
-        throw Error('Changed');
-      const fresh = crypto.randomUUID();
-      card.setData(assignIdentity(card.getData(), fresh));
-      data = card.getData();
-      if (identity(data) !== fresh) throw Error('Missing ID');
-      board.requestSave();
-      board.requestPushHistory.run();
-      await board.view.save();
-      if (
-        board.view.file !== file ||
-        board.nodes.get(card.id) !== card ||
-        identity(card.getData()) !== fresh
-      )
-        throw Error('Stale link');
-    }
-    rehome(app, file.path, [data]);
+    const data = await directory(app).pending.run(card, () =>
+      ensureIdentity(app, board, card, file),
+    );
+    if (
+      board.view.file !== file ||
+      selected(board) !== card ||
+      identity(card.getData()) !== identity(data)
+    )
+      throw Error('Changed');
     const text = embed
       ? cardEmbed(file.path, identity(data)!)
       : cardLink(app.vault.getName(), file.path, data);
@@ -247,46 +294,74 @@ function focusCard(view: View, node: string, id: string) {
 export function registerLinks(plugin: Plugin, nav: NestedNavigation) {
   const {app} = plugin;
   const {workspace, vault} = app;
-  let sequence = 0;
+  const state = directory(app);
+  const tickets = new Navigations();
+  const opening = new WeakMap<WorkspaceLeaf, Promise<unknown>>();
+  let stopped = false;
   plugin.register(() => {
-    sequence++;
+    stopped = true;
+    state.addresses.flush();
+    directories.delete(app);
   });
+  const invalidate = (file: {path: string}) =>
+    state.saved.invalidate(file.path);
+  plugin.registerEvent(vault.on('modify', invalidate));
+  plugin.registerEvent(vault.on('delete', invalidate));
   plugin.registerEvent(
-    vault.on('rename', (file, oldPath) => {
-      if (!oldPath.toLowerCase().endsWith('.canvas') && 'extension' in file)
-        return;
-      let changed = false;
-      for (const entry of index(app).values()) {
-        if (entry.path === oldPath || entry.path.startsWith(oldPath + '/')) {
-          entry.path = file.path + entry.path.slice(oldPath.length);
-          changed = true;
-        }
-      }
-      if (changed) persist(app);
+    vault.on('rename', (file, old) => {
+      if (!old.toLowerCase().endsWith('.canvas') && 'extension' in file) return;
+      state.saved.invalidate(old);
+      invalidate(file);
+      state.addresses.rename(old, file.path);
     }),
   );
 
   async function jump(params: Record<string, string>, newTab = false) {
     const {id} = params;
     if (params.vault !== vault.getName() || !validLinkId(id)) return;
-    const target = index(app).get(id) ?? {
-      path: params.path,
-      node: params.node,
-    };
-    if (!validAddress(target)) return;
-    const file = vault.getFileByPath(target.path);
-    if (!file || file.extension.toLowerCase() !== 'canvas')
-      throw Error('Missing canvas');
-    const ticket = ++sequence;
+    if (!validCanvasPath(params.path)) throw Error('Bad path');
+    // Reserve a new tab only when it can be opened synchronously. Obsidian
+    // may otherwise hand a second request the same empty leaf.
+    const ready = newTab ? await state.resolve(id, params.path) : undefined;
+    if (stopped) return;
     const leaf = workspace.getLeaf(newTab ? 'tab' : false);
+    const latest = tickets.start(leaf);
+    const active = () => !stopped && latest();
+    const known = state.addresses.get(id);
+    const here = canvasFile(leaf.view);
+    // Intra-canvas links can use the live native map immediately, even
+    // while an edit is waiting for autosave. Always verify both IDs.
+    const local = known ?? {path: params.path, node: params.node};
+    if (
+      !newTab &&
+      here?.path === local.path &&
+      local.node &&
+      !opening.has(leaf) &&
+      focusCard(leaf.view, local.node, id)
+    )
+      return;
+    const target = ready ?? (await state.resolve(id, params.path));
+    if (!active()) return;
+    const previous = opening.get(leaf);
+    if (previous) await previous;
+    if (!active()) return;
+    const file = vault.getFileByPath(target.path);
+    if (!file) throw Error('Missing canvas');
     const from = leaf.view;
     if (canvasFile(from) !== file) {
-      if (canvasFile(from)) await nav.open(from, file);
-      else await leaf.openFile(file, {active: true});
+      const job = canvasFile(from)
+        ? nav.open(from, file)
+        : leaf.openFile(file, {active: true});
+      opening.set(leaf, job);
+      try {
+        await job;
+      } finally {
+        if (opening.get(leaf) === job) opening.delete(leaf);
+      }
     }
     // Canvas can attach nodes a few frames after openFile resolves.
     for (let i = 0; i < 35; i++) {
-      if (ticket !== sequence || canvasFile(leaf.view) !== file) return;
+      if (!active() || canvasFile(leaf.view) !== file) return;
       if (focusCard(leaf.view, target.node, id)) return;
       await new Promise<void>(done => window.setTimeout(done, 32));
     }
@@ -294,12 +369,17 @@ export function registerLinks(plugin: Plugin, nav: NestedNavigation) {
   }
   function open(params: Record<string, string>, newTab = false) {
     void jump(params, newTab).catch(
-      () =>
+      (error: unknown) =>
         new Notice(
-          label(
-            '找不到目标卡片，请检查画布或卡片是否已删除。',
-            'Card unavailable. Check whether the canvas or card was deleted.',
-          ),
+          error instanceof AmbiguousCard
+            ? label(
+                '发现多个匹配的卡片，请核对原卡和副本。',
+                'Multiple cards match this link. Check the original and its copies.',
+              )
+            : label(
+                '找不到目标卡片，请检查画布或卡片是否已删除。',
+                'Card unavailable. Check whether the canvas or card was deleted.',
+              ),
         ),
     );
   }

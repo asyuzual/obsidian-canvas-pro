@@ -13,12 +13,15 @@ export interface Address {
 export function validAddress(value: unknown): value is Address {
   const a = value as Partial<Address> | null;
   return (
-    typeof a?.node === 'string' &&
-    !!a.node.trim() &&
-    typeof a.path === 'string' &&
-    /\.canvas$/i.test(a.path) &&
-    !a.path.split('/').some(part => !part || part === '.' || part === '..') &&
-    !/[\\\0]/.test(a.path)
+    typeof a?.node === 'string' && !!a.node.trim() && validCanvasPath(a.path)
+  );
+}
+export function validCanvasPath(path: unknown): path is string {
+  return (
+    typeof path === 'string' &&
+    /\.canvas$/i.test(path) &&
+    !path.split('/').some(part => !part || part === '.' || part === '..') &&
+    !/[\\\0]/.test(path)
   );
 }
 
