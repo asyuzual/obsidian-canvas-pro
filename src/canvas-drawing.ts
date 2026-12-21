@@ -1,13 +1,14 @@
 import {toolButton} from './tool-button';
 import {label, pluginName} from './language';
 import {Notice, TFile, parseLinktext} from 'obsidian';
-import type {App, FileView} from 'obsidian';
+import type {App, Events, FileView} from 'obsidian';
 import {mountDrawingEditor, supportsDrawingEditor} from './drawing-editor';
 import {attempt, Cleanup} from './lifecycle';
 import {
   drawingFileName,
   DrawingLoad,
   drawingTarget,
+  selectedDrawingCard,
   notReady,
 } from './drawing-load';
 
@@ -53,19 +54,26 @@ interface DrawingPlugin {
   isExcalidrawFile(file: TFile): boolean;
 }
 
-function drawingPlugin(app: App): DrawingPlugin {
-  const plugins = (
-    app as App & {plugins?: {plugins: Record<string, Partial<DrawingPlugin>>}}
-  ).plugins;
-  const plugin = plugins?.plugins?.['obsidian-excalidraw-plugin'];
-  if (!plugin || typeof plugin.isExcalidrawFile !== 'function')
-    throw new Error(
-      label(
-        '请先启用 Obsidian 的 Excalidraw 插件。',
-        'Enable the Excalidraw plugin first.',
-      ),
-    );
-  return plugin as DrawingPlugin;
+function pluginManager(app: App) {
+  type Manager = Events & {plugins: Record<string, Partial<DrawingPlugin>>};
+  return (app as App & {plugins?: Manager}).plugins;
+}
+
+// Older hosts may only expose the plugin registry. View changes also
+// refresh the toolbar, so no polling is needed if the event is absent.
+export function watchDrawingPlugins(app: App, refresh: () => void) {
+  const manager = pluginManager(app);
+  if (typeof manager?.on !== 'function' || typeof manager.offref !== 'function')
+    return;
+  const ref = manager.on('changed', refresh);
+  return () => manager.offref(ref);
+}
+
+function drawingPlugin(app: App): DrawingPlugin | undefined {
+  const plugin = pluginManager(app)?.plugins?.['obsidian-excalidraw-plugin'];
+  if (plugin && typeof plugin.isExcalidrawFile === 'function')
+    return plugin as DrawingPlugin;
+  return;
 }
 
 function existingDrawing(
@@ -73,6 +81,7 @@ function existingDrawing(
   plugin: DrawingPlugin,
   node: DrawingNode,
   sourcePath: string,
+  markdown?: string,
 ): TFile | undefined {
   if (node.file && plugin.isExcalidrawFile(node.file)) return node.file;
   const refs = Array.from(
@@ -84,7 +93,8 @@ function existingDrawing(
       refs.push(ref.link);
   } else {
     // The final embed may be below the renderer's virtualization boundary.
-    const last = node.getData().text?.trimEnd().split('\n').pop()?.trim();
+    const text = markdown?.trimEnd();
+    const last = text?.slice(text.lastIndexOf('\n') + 1).trim();
     const wiki = last?.match(/^!\[\[([^\]|]+)(?:\|[^\]]*)?\]\]$/);
     const link = last?.match(/^!\[[^\]]*\]\((.+)\)$/);
     if (wiki) refs.push(wiki[1]);
@@ -116,7 +126,8 @@ function unsupported() {
 }
 
 export class CanvasDrawings {
-  private readonly resources = new Cleanup();
+  private readonly toolbar = new Cleanup();
+  private button?: HTMLButtonElement;
   private pending?: Cleanup;
   private busy = false;
   private disposed = false;
@@ -126,34 +137,78 @@ export class CanvasDrawings {
     private readonly app: App,
     private readonly view: FileView,
     private readonly canvas: DrawingCanvas,
-  ) {
-    // The command remains available when Canvas has no card toolbar.
+  ) {}
+
+  // The button and the open editor have independent lifetimes. Removing
+  // the button must never close an editor or interrupt its save.
+  syncToolbar(enabled: boolean) {
+    if (this.disposed) return;
+    const menu = this.canvas.cardMenuEl;
+    const show =
+      enabled &&
+      typeof menu?.createEl === 'function' &&
+      typeof drawingPlugin(this.app)?.createDrawing === 'function' &&
+      supportsDrawingEditor(this.app, this.view.leaf);
+    if (show && this.button?.parentElement === menu) return;
+    this.toolbar.dispose();
+    this.button = undefined;
+    if (!show) return;
     try {
-      if (typeof canvas.cardMenuEl?.createEl !== 'function') return;
-      toolButton(
-        canvas.cardMenuEl,
-        this.resources,
+      const button = toolButton(
+        menu,
+        this.toolbar,
         'draw',
         'shapes',
         label('在这里画图（Excalidraw）', 'Draw here with Excalidraw'),
-        () => void this.start(),
+        () => {
+          if (this.button === button) void this.start({button});
+        },
       );
+      menu.querySelector('.canvas-lod-drawing-tools')?.after(button);
+      this.button = button;
     } catch (error) {
-      this.resources.dispose();
-      console.warn('[canvas-lod] Drawing toolbar unavailable', error);
+      this.toolbar.dispose();
+      throw error;
     }
   }
 
   destroy() {
     if (this.disposed) return;
     this.disposed = true;
-    this.resources.dispose();
+    this.toolbar.dispose();
+    this.button = undefined;
     this.pending?.dispose();
     if (this.finish) void this.finish(true).catch(showError);
   }
 
-  async start() {
+  // Keep the command ID for existing shortcuts. Only offer the action when
+  // the optional editor and a real file are both available.
+  action() {
     if (this.busy || this.disposed) return;
+    const plugin = drawingPlugin(this.app);
+    const source = this.view.file;
+    if (!plugin || !source || !supportsDrawingEditor(this.app, this.view.leaf))
+      return;
+    const selected = selectedDrawingCard(this.canvas);
+    if (!selected?.node.nodeEl) return;
+    const {node, text} = selected;
+    const file = existingDrawing(
+      this.app,
+      plugin,
+      node,
+      node.file?.path ?? source.path,
+      text,
+    );
+    if (!file || this.app.vault.getAbstractFileByPath(file.path) !== file)
+      return;
+    return () => void this.start({node, file});
+  }
+
+  private async start(
+    target: {node: DrawingNode; file: TFile} | {button: HTMLButtonElement},
+  ) {
+    if (this.busy || this.disposed) return;
+    const existing = 'file' in target ? target : undefined;
     this.busy = true;
     const resources = new Cleanup();
     this.pending = resources;
@@ -165,6 +220,7 @@ export class CanvasDrawings {
           label('请先解锁当前 Canvas。', 'Unlock this canvas first.'),
         );
       const plugin = drawingPlugin(this.app);
+      if (!plugin) throw unsupported();
       const win = this.view.contentEl?.ownerDocument.defaultView;
       if (
         !supportsDrawingEditor(this.app, this.view.leaf) ||
@@ -182,13 +238,23 @@ export class CanvasDrawings {
         );
       const node = c.selection.values().next().value;
       if (
+        existing &&
+        (node !== existing.node ||
+          node.isEditing ||
+          this.app.vault.getAbstractFileByPath(existing.file.path) !==
+            existing.file)
+      ) {
+        resources.dispose();
+        return;
+      }
+      if (
         node &&
         (typeof node.getData !== 'function' ||
           typeof node.nodeEl?.getBoundingClientRect !== 'function')
       )
         throw unsupported();
       const source = this.view.file;
-      if (!source) return;
+      if (!source) throw notReady();
       const data = node?.getData();
       if (
         node &&
@@ -213,8 +279,11 @@ export class CanvasDrawings {
       const note = node?.file;
       const sourcePath = note?.path ?? source.path;
       let insert: ((check: () => void) => Promise<DrawingNode>) | undefined;
-      let file = node && existingDrawing(this.app, plugin, node, sourcePath);
-      if (!file) {
+      let file =
+        existing?.file ??
+        (node &&
+          existingDrawing(this.app, plugin, node, sourcePath, data?.text));
+      if (!file && 'button' in target) {
         if (
           node &&
           data?.type === 'file' &&
@@ -263,6 +332,11 @@ export class CanvasDrawings {
         const text = node?.getData().text ?? '';
         const before = note ? await loading.wait(vault.read(note)) : undefined;
         checkTarget();
+        // Reading a note may have yielded while the user hid the button.
+        if (this.button !== target.button) {
+          resources.dispose();
+          return;
+        }
         const drawing = await loading.wait(
           plugin.createDrawing(drawingFileName(new Date())).then(result => {
             created = result;
@@ -343,6 +417,7 @@ export class CanvasDrawings {
           return node;
         };
       }
+      if (!file) throw notReady();
       await this.open(node, file, resources, loading, insert);
     } catch (err) {
       if (!this.finish) resources.dispose();

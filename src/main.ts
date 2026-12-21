@@ -23,6 +23,9 @@ import {canZoom, zoomToReadableText} from './readable-zoom';
 import {nestedCommands} from './nested-canvas';
 import {NestedNavigation} from './nested-navigation';
 import {RecallMemory} from './recall-memory';
+import {watchDrawingPlugins} from './canvas-drawing';
+import {DrawingPreference} from './drawing-preference';
+import {DrawingSettingsTab} from './drawing-settings';
 
 declare const BILINGUAL_RELEASE: boolean;
 
@@ -97,6 +100,11 @@ export default class CanvasLodPlugin extends Plugin {
   private readonly nav = new NestedNavigation();
   private readonly memory = new RecallMemory(this);
   private readonly sessions = new Map<View, CanvasSession>();
+  private stopWatchingDrawings?: () => void;
+  private readonly drawingButton = new DrawingPreference(this.app, enabled => {
+    this.updateDrawingWatch(enabled);
+    this.refreshDrawingButtons();
+  });
   private directions?: ReturnType<typeof installDirectionMenus>;
   private stopped = false;
 
@@ -186,6 +194,10 @@ export default class CanvasLodPlugin extends Plugin {
     this.stopped = false;
     if (BILINGUAL_RELEASE)
       setReleaseLanguage(attempt('language', () => getLanguage()) ?? 'en');
+    this.updateDrawingWatch(this.drawingButton.enabled);
+    attempt('drawing settings', () =>
+      this.addSettingTab(new DrawingSettingsTab(this, this.drawingButton)),
+    );
     const openCard = attempt('card links', () => registerLinks(this, this.nav));
     const embeds =
       !!openCard &&
@@ -310,11 +322,8 @@ export default class CanvasLodPlugin extends Plugin {
     }
     this.registerCanvasCommand(
       'draw-here',
-      label('在这里画图（Excalidraw）', 'Draw here with Excalidraw'),
-      view => {
-        const drawings = this.sessions.get(view)?.drawings;
-        return drawings && (() => void drawings.start());
-      },
+      label('编辑已有绘图（Excalidraw）', 'Edit existing drawing (Excalidraw)'),
+      view => this.sessions.get(view)?.drawings?.action(),
     );
     this.registerCanvasCommand(
       'zoom-to-readable-text',
@@ -368,9 +377,27 @@ export default class CanvasLodPlugin extends Plugin {
 
   onunload() {
     this.stopped = true;
+    this.updateDrawingWatch(false);
     for (const session of this.sessions.values()) session.destroy();
     this.sessions.clear();
     this.nav.destroy();
+  }
+
+  private updateDrawingWatch(enabled: boolean) {
+    if (this.stopWatchingDrawings)
+      attempt('drawing cleanup', this.stopWatchingDrawings);
+    this.stopWatchingDrawings = undefined;
+    if (enabled && !this.stopped)
+      this.stopWatchingDrawings = attempt('drawing plugins', () =>
+        watchDrawingPlugins(this.app, () => this.refreshDrawingButtons()),
+      );
+  }
+
+  private refreshDrawingButtons() {
+    for (const session of this.sessions.values())
+      attempt('Excalidraw button', () =>
+        session.drawings?.syncToolbar(this.drawingButton.enabled),
+      );
   }
 
   private syncViews() {
@@ -411,6 +438,7 @@ export default class CanvasLodPlugin extends Plugin {
           );
       });
     }
+    if (this.drawingButton.enabled) this.refreshDrawingButtons();
   }
 
   private probe() {

@@ -6,6 +6,7 @@ import {
   drawingFileName,
   DrawingLoad,
   drawingTarget,
+  selectedDrawingCard,
 } from './drawing-load';
 import {Cleanup} from './lifecycle';
 import fc from 'fast-check';
@@ -133,4 +134,63 @@ void test('only a loaded editor for the same file with a save API can accept a l
     checkDrawingAPI({...legacy, excalidrawAPI: undefined}, file),
   );
   assert.throws(() => checkDrawingAPI({...legacy, file: {...file}}, file));
+});
+
+void test('only one current, idle text or file card is eligible for an existing drawing', () =>
+  check(
+    fc.property(
+      fc.boolean(),
+      fc.boolean(),
+      fc.boolean(),
+      fc.constantFrom('file', 'text', 'group', 'link'),
+      fc.integer({min: 0, max: 3}),
+      (readonly, isEditing, replaced, type, count) => {
+        const node = {id: 'selected', isEditing, getData: () => ({type})};
+        const nodes = new Map([[node.id, replaced ? {...node} : node]]);
+        const selection = new Set(
+          Array.from({length: count}, (_, i) =>
+            i ? {...node, id: String(i)} : node,
+          ),
+        );
+        const eligible =
+          !readonly &&
+          !isEditing &&
+          !replaced &&
+          count === 1 &&
+          (type === 'text' || type === 'file');
+        assert.equal(
+          selectedDrawingCard({readonly, nodes, selection})?.node,
+          eligible ? node : undefined,
+        );
+      },
+    ),
+  ));
+
+void test('checking the drawing command does not read unrelated cards', () => {
+  let reads = 0;
+  const node = {
+    id: 'target',
+    getData() {
+      reads++;
+      return {type: 'text', text: '![[Sketch]]'};
+    },
+  };
+  const nodes = new Map([[node.id, node]]);
+  for (let i = 0; i < 5000; i++) {
+    const id = String(i);
+    nodes.set(id, {
+      id,
+      getData() {
+        throw Error('Unrelated card was read');
+      },
+    });
+  }
+  const selected = selectedDrawingCard({
+    readonly: false,
+    nodes,
+    selection: new Set([node]),
+  });
+  assert.equal(selected?.node, node);
+  assert.equal(selected?.text, '![[Sketch]]');
+  assert.equal(reads, 1);
 });

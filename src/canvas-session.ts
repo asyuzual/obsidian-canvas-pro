@@ -181,7 +181,7 @@ export class CanvasSession extends Features {
         this.lines,
       );
     });
-    this.mount(label('绘图入口', 'Drawing controls'), () => {
+    this.mount(label('Excalidraw 绘图', 'Excalidraw drawings'), () => {
       if (!supportsDrawing(canvas)) return null;
       this.drawings = new CanvasDrawings(app, view as FileView, canvas);
       return this.drawings;

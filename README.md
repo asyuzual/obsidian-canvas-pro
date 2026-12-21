@@ -141,7 +141,7 @@ Focus on a card and its directly connected notes while the rest of the canvas di
 | **Reverse arrow** | Flip a one-way arrow while keeping its label, color, and attachment points. |
 | **Transparent cards** | Hide card borders and backgrounds. |
 | **Copy & duplicate** | Reuse cards, annotations, and internal connections across canvases. |
-| **Excalidraw** | Create and edit drawings on the board or inside cards. |
+| **Excalidraw (optional)** | Create and edit drawings without leaving the canvas. |
 
 <details>
 <summary>Watch the tools in action and learn how to use them</summary>
@@ -190,7 +190,9 @@ If another pane changed the same comment, Canvas Pro keeps your draft open so yo
 
 **Copy & duplicate.** Finish drawing or editing first. Use **Duplicate** for copies on the same board. Use **Copy card** or the command **Copy selected cards**, then paste with Ctrl/Cmd+V on another canvas in the same vault. Card ink, comments, and internal connections travel with the selection. Board ink stays put. File cards and embedded drawings still reference their original files.
 
-**Excalidraw.** Enable the optional Excalidraw community plugin. Click the shapes icon with a text or Markdown card selected to embed a drawing inside the card, or clear the selection to create a separate drawing card. Click **Done** to save. Select the drawing card and click the icon to edit it again. If the editor cannot start and a drawing file already exists, check the notification for its location.
+**Excalidraw.** Enable the Excalidraw community plugin. In **Settings → Canvas Pro**, turn on **Show Excalidraw drawing button** to add the shapes icon to the bottom toolbar. It’s off by default. Click the icon with nothing selected to create a drawing card, or select a text or Markdown card to embed a drawing. If the card already contains a drawing, the button opens it. Click **Done** to save.
+
+With the button hidden, select a drawing card or a card containing a drawing and run **Edit existing drawing (Excalidraw)** from the command palette. Canvas Pro’s pen, arrows, and lines work independently.
 
 </details>
 
@@ -217,7 +219,7 @@ Try the [Japanese and French sample boards](docs/examples/languages/README.md) i
 
 ## Privacy & compatibility
 
-Review scheduling runs locally. Canvas files store ink, drawn lines and arrows, comments, table header settings, card IDs, and nested canvas metadata. Recent colors and a lookup table for linked cards stay on this device. Lines and arrows use Excalidraw’s bundled drawing and math libraries. The separate Excalidraw plugin is optional. The interface supports English and Chinese.
+Review scheduling runs locally. Canvas files store ink, drawn lines and arrows, comments, table header settings, card IDs, and nested canvas metadata. Recent colors, the Excalidraw button preference, and a lookup table for linked cards stay on this device. Lines and arrows use Excalidraw’s bundled drawing and math libraries. The separate Excalidraw plugin is optional. The interface supports English and Chinese.
 
 When you link or relink a child canvas, typing in the picker lists vault files once per dialog to find `.canvas` paths. The search does not read file contents.
 

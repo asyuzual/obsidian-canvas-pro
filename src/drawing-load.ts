@@ -94,6 +94,26 @@ export class DrawingLoad {
   }
 }
 
+// Command checks can run on every palette open. Inspect exactly one live
+// selection and never scan the board to find a drawing.
+export function selectedDrawingCard<T extends DrawingTarget>(canvas: {
+  readonly: boolean;
+  nodes: ReadonlyMap<string, T>;
+  selection: ReadonlySet<T>;
+}): {node: T; text?: string} | undefined {
+  if (canvas.readonly || canvas.selection.size !== 1) return;
+  const node = canvas.selection.values().next().value;
+  if (
+    !node ||
+    node.isEditing ||
+    canvas.nodes.get(node.id) !== node ||
+    typeof node.getData !== 'function'
+  )
+    return;
+  const {type, text} = node.getData();
+  return type === 'text' || type === 'file' ? {node, text} : undefined;
+}
+
 interface DrawingTarget {
   id: string;
   file?: TFile;
