@@ -1,6 +1,8 @@
+import {installDrawingToolbar} from './line-toolbar';
+import {CanvasLines} from './canvas-lines';
 import {embedControls, refreshCardEmbeds} from './card-embed';
 import {installCloneGuard} from './card-links';
-import type {App, FileView, View} from 'obsidian';
+import {Notice, type App, type FileView, type View} from 'obsidian';
 import {CanvasDrawings, supportsDrawing} from './canvas-drawing';
 import {CanvasInk, supportsInk} from './canvas-ink';
 import {onCanvasImport, watchMarginNotes} from './canvas-import';
@@ -52,6 +54,7 @@ type Host = ReturnType<typeof getHost>;
 export class CanvasSession extends Features {
   nested?: ReturnType<typeof installNested>;
   ink?: CanvasInk;
+  lines?: CanvasLines;
   drawings?: CanvasDrawings;
   typography?: CardTypography;
   recall?: ReturnType<typeof installRecall>;
@@ -160,8 +163,23 @@ export class CanvasSession extends Features {
     );
     this.mount(label('批注', 'Ink'), () => {
       if (!supportsInk(canvas)) return null;
-      this.ink = new CanvasInk(canvas);
+      this.ink = new CanvasInk(canvas, message => new Notice(message));
       return this.ink;
+    });
+    this.mount(label('箭头和线段', 'Arrows and lines'), () => {
+      if (!supportsInk(canvas)) return null;
+      this.lines = new CanvasLines(canvas, this.ink);
+      return this.lines;
+    });
+    this.mount(label('绘图工具栏', 'Drawing toolbar'), () => {
+      if (!supportsInk(canvas) || (!this.ink && !this.lines)) return null;
+      return installDrawingToolbar(
+        app,
+        canvas.wrapperEl,
+        canvas.cardMenuEl,
+        this.ink,
+        this.lines,
+      );
     });
     this.mount(label('绘图入口', 'Drawing controls'), () => {
       if (!supportsDrawing(canvas)) return null;

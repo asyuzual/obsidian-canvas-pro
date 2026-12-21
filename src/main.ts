@@ -296,6 +296,18 @@ export default class CanvasLodPlugin extends Plugin {
         return ink && (() => ink.toggle());
       },
     );
+    for (const type of ['arrow', 'line'] as const) {
+      this.registerCanvasCommand(
+        'draw-' + type,
+        type === 'arrow'
+          ? label('绘制箭头', 'Draw arrow')
+          : label('绘制线段', 'Draw line'),
+        view => {
+          const lines = this.sessions.get(view)?.lines;
+          return lines && (() => lines.toggle(type));
+        },
+      );
+    }
     this.registerCanvasCommand(
       'draw-here',
       label('在这里画图（Excalidraw）', 'Draw here with Excalidraw'),

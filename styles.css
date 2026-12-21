@@ -618,8 +618,7 @@ html.canvas-lod-sized .mod-inside-iframe.is-live-preview .cm-content {
 @media (hover: hover) {
   .canvas-card-menu :is(
     .canvas-lod-sticky-tool,
-    .canvas-lod-ink-pen,
-    .canvas-lod-ink-eraser,
+    .canvas-lod-drawing-tools,
     .canvas-lod-draw,
     .canvas-lod-recall-tool,
     .canvas-lod-nested-tool
@@ -639,11 +638,7 @@ html.canvas-lod-sized .mod-inside-iframe.is-live-preview .cm-content {
   }
 }
 
-.canvas-card-menu .canvas-lod-ink-eraser[hidden] {
-  display: none;
-}
-
-.canvas-card-menu :is(.canvas-lod-ink-pen, .canvas-lod-ink-eraser)[aria-pressed="true"] {
+.canvas-card-menu .canvas-lod-drawing-tools[aria-pressed="true"] {
   color: var(--text-on-accent);
   background-color: var(--interactive-accent);
 }
@@ -1374,6 +1369,12 @@ html.canvas-lod-sized.canvas-lod-sticky:not(.canvas-lod-borderless) > body {
   scrollbar-width: thin;
 }
 
+.canvas-lod-preview-item[title] {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .canvas-lod-preview-item {
   padding-block: 13px;
   white-space: pre-wrap;
@@ -1715,3 +1716,175 @@ html.canvas-lod-sized.canvas-lod-sticky:not(.canvas-lod-borderless) > body {
     }
   }
 }
+
+/* Canvas vectors share the board transform. Only the painted line and
+   the selected handles participate in hit testing. */
+.canvas > svg.cp-lines {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  z-index: 2147483647;
+  pointer-events: none;
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.cp-lines .cp-line { stroke: var(--cp-line-color); }
+
+.cp-lines .cp-line-hit {
+  stroke: transparent;
+  stroke-width: 14px;
+  vector-effect: non-scaling-stroke;
+  pointer-events: stroke;
+  cursor: move;
+}
+
+.canvas-wrapper:is(.mod-readonly, .canvas-lod-recalling, .canvas-lod-comment-editing) .cp-lines .cp-line-hit,
+.canvas-wrapper.canvas-lod-inking:not(.canvas-lod-erasing) .cp-lines .cp-line-hit {
+  pointer-events: none;
+}
+
+.canvas-wrapper.cp-line-drawing,
+.canvas-wrapper.cp-line-drawing :is(.canvas-node, .canvas-node-content-blocker) {
+  cursor: crosshair;
+}
+
+.canvas-wrapper.cp-line-drawing :is(iframe, object, embed) {
+  pointer-events: none;
+}
+
+.cp-lines .cp-line-guide,
+.cp-lines .cp-line-target,
+.cp-lines .cp-line-ring {
+  stroke: var(--interactive-accent);
+  vector-effect: non-scaling-stroke;
+  stroke-width: 1.5px;
+}
+
+.cp-lines .cp-line-guide { stroke-dasharray: 3 3; }
+.cp-lines .cp-line-target { fill: color-mix(in srgb, var(--interactive-accent) 8%, transparent); }
+.cp-lines .cp-line-ring { fill: color-mix(in srgb, var(--interactive-accent) 30%, transparent); }
+
+.cp-lines .cp-line-grip {
+  fill: transparent;
+  pointer-events: all;
+  cursor: grab;
+}
+
+.cp-lines .cp-line-dot {
+  fill: var(--background-primary);
+  stroke: var(--interactive-accent);
+  stroke-width: 2px;
+}
+
+.cp-lines .cp-line-insert .cp-line-dot { fill: var(--interactive-accent); }
+.cp-lines :is(.cp-line-tail, .cp-line-tip) .cp-line-dot { stroke: var(--color-cyan); }
+.cp-lines .cp-line-handle:hover .cp-line-dot { fill: var(--interactive-accent-hover); }
+.cp-lines .cp-line-insert .cp-line-grip { cursor: grab; }
+
+.canvas-wrapper > .cp-line-bar {
+  position: absolute;
+  z-index: 12;
+  inset-inline-start: 50%;
+  bottom: 74px;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: calc(100% - 20px);
+  padding: 6px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 13px;
+  background: var(--background-primary);
+  box-shadow: var(--shadow-s);
+  user-select: none;
+}
+
+.cp-line-row,
+.cp-draw-choices {
+  display: flex;
+  gap: 3px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.cp-line-row {
+  justify-content: center;
+}
+
+.cp-line-bar button.clickable-icon {
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+
+  --icon-size: 19px;
+}
+
+.cp-line-bar .cp-line-pick { color: var(--cp-line-color); }
+
+.cp-line-bar button.clickable-icon:is([aria-pressed="true"], [aria-expanded="true"]) {
+  background: color-mix(in srgb, var(--interactive-accent) 18%, transparent);
+  color: var(--text-accent);
+}
+
+.cp-line-bar .cp-line-pick[aria-expanded="true"] { color: var(--cp-line-color); }
+
+.cp-draw-options:not([hidden]) {
+  width: max-content;
+  max-width: 100%;
+  margin: 0 auto 5px;
+  padding-bottom: 5px;
+  border-bottom: 1px solid var(--background-modifier-border);
+}
+
+.cp-draw-choices + .cp-draw-choices { margin-top: 3px; }
+
+.cp-draw-caption {
+  min-width: 58px;
+  padding-inline: 5px;
+  font-size: var(--font-ui-small);
+  color: var(--text-muted);
+}
+
+.cp-line-divider {
+  width: 1px;
+  height: 19px;
+  margin-inline: 3px;
+  background: var(--background-modifier-border);
+}
+
+.cp-line-recent {
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
+  text-align: center;
+  padding: 4px;
+}
+
+.cp-line-bar .cp-line-palette:not([hidden]) {
+  display: grid;
+  grid-template-columns: repeat(8, 1fr);
+  place-items: center;
+  gap: 9px;
+  padding: 9px 5px;
+}
+
+.cp-line-bar .cp-line-swatch {
+  padding: 0;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--cp-line-color);
+  box-shadow: none;
+}
+
+.cp-line-bar .cp-line-swatch:is(:hover, [aria-pressed="true"]) {
+  outline: 2px solid var(--cp-line-color);
+  outline-offset: 2px;
+}
+
+.cp-line-palette input[type="color"] {
+  width: 22px;
+  height: 22px;
+}
+.cp-line-recent { grid-column: span 2; }

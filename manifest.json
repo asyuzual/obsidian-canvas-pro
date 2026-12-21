@@ -1,7 +1,7 @@
 {
   "id": "canvas-lod",
   "name": "Canvas Pro",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "minAppVersion": "1.8.7",
   "description": "Draw, organize, and study on the canvas you already know. Get text-aware ink, nested canvases, and spaced repetition without changing how you work.",
   "author": "asyuzual",

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import fc from 'fast-check';
-import {crossesCard} from './ink-boundary';
+import {cardViewport, crossesCard, visibleInk} from './ink-boundary';
 import {check} from './property';
 import type {Point} from './text-anchor';
 
@@ -127,3 +127,43 @@ void test('a large circle skips segment checks on cards inside it', () => {
   assert.ok(!crossesCard(circle, 2, () => cards));
   assert.ok(reads < circle.length * 2);
 });
+
+void test('a stroke touching any card border stays visible until scrolled clear', () =>
+  check(
+    fc.property(
+      fc.integer({min: 0, max: 12000}),
+      fc.integer({min: 0, max: 12000}),
+      fc.integer({min: 0, max: 8}),
+      fc.integer({min: 0, max: 8}),
+      fc.integer({min: 1, max: 80}),
+      fc.integer({min: 0, max: 3}),
+      (x, y, left, top, thickness, side) => {
+        const card = {
+          clientLeft: left,
+          clientTop: top,
+          offsetWidth: 300,
+          offsetHeight: 160,
+        };
+        const view = cardViewport(card, x, y);
+        const radius = thickness / 8;
+        const [dx, dy] = [
+          [-1, 0],
+          [1, 0],
+          [0, -1],
+          [0, 1],
+        ][side];
+        const cx = x - left + 150 + dx * (150 + radius);
+        const cy = y - top + 80 + dy * (80 + radius);
+        const stroke = {
+          minX: Math.min(cx, cx + dx * 75),
+          maxX: Math.max(cx, cx + dx * 75),
+          minY: Math.min(cy, cy + dy * 75),
+          maxY: Math.max(cy, cy + dy * 75),
+        };
+        assert.ok(visibleInk(stroke, view, 2 * radius));
+        assert.ok(
+          !visibleInk(stroke, cardViewport(card, x - dx, y - dy), 2 * radius),
+        );
+      },
+    ),
+  ));

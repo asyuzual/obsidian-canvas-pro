@@ -12,6 +12,7 @@ export interface InkStroke {
   nodeId?: string;
   points: Point[];
   width: number;
+  color?: string;
   /** The pen crossed a card boundary while drawing this stroke. */
   crossing?: true;
   /** Earlier releases could recognize loops but stored underlines as null. */
@@ -78,6 +79,12 @@ function isRecord(v: unknown): v is JsonRecord {
   return !!v && typeof v === 'object' && !Array.isArray(v);
 }
 
+function isInkColor(value: unknown): value is string {
+  return (
+    typeof value === 'string' && /^(auto|[1-6]|#[0-9a-fA-F]{6})$/.test(value)
+  );
+}
+
 function isStroke(v: unknown): v is StrokeData {
   if (!isRecord(v)) return false;
   const {id, width, points} = v;
@@ -87,6 +94,7 @@ function isStroke(v: unknown): v is StrokeData {
     typeof width !== 'number' ||
     !Number.isFinite(width) ||
     width <= 0 ||
+    (v.color !== undefined && !isInkColor(v.color)) ||
     !Array.isArray(points) ||
     !points.length
   )
@@ -148,6 +156,7 @@ function matchesStroke(entry: JsonRecord, stroke: InkStroke) {
   return (
     isStroke(entry) &&
     entry.width === stroke.width &&
+    entry.color === stroke.color &&
     entry.crossing === stroke.crossing &&
     (entry.points === stroke.points || sameData(entry.points, stroke.points)) &&
     sameData(entry.textAnchor, stroke.textAnchor)
@@ -184,6 +193,7 @@ function edit(record: JsonRecord, edits: readonly PeerEdit[]) {
     if (!adding) continue;
     const {id, points, width, textAnchor, nodeId} = stroke;
     const added: StoredStroke = {id, points, width};
+    if (stroke.color !== undefined) added.color = stroke.color;
     if (stroke.crossing === true) added.crossing = true;
     if (nodeId !== undefined && textAnchor !== undefined)
       added.textAnchor = textAnchor;

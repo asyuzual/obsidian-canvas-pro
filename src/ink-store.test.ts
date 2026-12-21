@@ -962,3 +962,41 @@ void test('a history flush cannot overwrite newer card text or move ink to anoth
       },
     ),
   ));
+
+void test('pen style round-trips on both boards and cards without recoloring legacy ink', () =>
+  check(
+    fc.property(
+      mark,
+      fc.boolean(),
+      fc.constantFrom('auto', '1', '4', '6', '#86adf2'),
+      (stroke, card, color) => {
+        using p = pane();
+        const owner = card ? 'a' : undefined;
+        const item = card
+          ? {...stroke, nodeId: 'a', color}
+          : {...stroke, color};
+        if (card) p.card('a');
+        assert.ok(p.store.add(item));
+        assert.deepEqual(p.store.strokesFor(owner), [item]);
+        const data = structuredClone(
+          card ? p.canvas.nodes.get('a')!.getData() : p.canvas.data,
+        );
+        using restored = pane({}, card ? {} : data);
+        if (card) restored.card('a', data);
+        assert.deepEqual(restored.store.strokesFor(owner), [item]);
+        assert.ok(restored.store.remove(item));
+        assert.deepEqual(restored.store.strokesFor(owner), []);
+        assert.ok(restored.store.add(stroke));
+        assert.deepEqual(restored.store.strokesFor(undefined), [stroke]);
+      },
+    ),
+  ));
+void test('ink never accepts arbitrary CSS as a saved color', () =>
+  check(
+    fc.property(mark, fc.string(), (stroke, suffix) => {
+      using p = pane();
+      const invalid = {...stroke, color: 'url(' + suffix + ')'};
+      assert.ok(!p.store.add(invalid));
+      assert.deepEqual(p.store.strokes(), []);
+    }),
+  ));

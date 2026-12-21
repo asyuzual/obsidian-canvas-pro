@@ -3,6 +3,7 @@ import type {App, TAbstractFile} from 'obsidian';
 import type {AllCanvasNodeData} from 'obsidian/canvas';
 import type {NativeCard, NestedBoard} from './nested-board';
 import {entryFor} from './nested-board';
+import {previewTitle} from './nested-title';
 import {PreviewViewport} from './preview-viewport';
 import {PreviewFiles} from './nested-preview-files';
 import {onCanvasImport} from './canvas-import';
@@ -302,30 +303,36 @@ export class NestedPreview {
   private row(entry: Display, list: HTMLElement, source: AllCanvasNodeData) {
     const item = list.createDiv({cls: 'canvas-lod-preview-item'});
     item.dataset.sourceId = source.id;
-    if (source.type === 'text') return item.setText(source.text);
+    const showTitle = (markdown: string) => {
+      const title = previewTitle(markdown);
+      item.hidden = !title;
+      item.setText(title);
+      item.title = title;
+    };
+    if (source.type === 'text') return showTitle(source.text);
     if (source.type === 'link') return item.setText(source.url);
     if (source.type === 'group')
       return item.setText(source.label || source.background || '');
     const {file: path, subpath} = source;
     const fallback = path + (subpath || '');
-    item.setText(fallback);
+    const markdown = /\.md$/i.test(path);
+    if (markdown) item.hidden = true;
+    else item.setText(fallback);
     // Even a pinned entrance is a terminal reference.
     if (/\.canvas$/i.test(path)) return;
     entry.dependencies.add(
       this.files.watch(path, !!subpath, value => {
-        if (!value) return item.setText(fallback);
+        if (!value) return markdown ? showTitle('') : item.setText(fallback);
         if ('image' in value) {
           item.empty();
           item.createEl('img', {attr: {src: value.image, alt: path}});
           return;
         }
-        if (!subpath) return item.setText(value.text);
+        if (!subpath) return showTitle(value.text);
         const cache = this.app.metadataCache.getFileCache(value.file);
         const range = cache && resolveSubpath(cache, subpath);
-        item.setText(
-          range
-            ? value.text.slice(range.start.offset, range.end?.offset)
-            : fallback,
+        showTitle(
+          range ? value.text.slice(range.start.offset, range.end?.offset) : '',
         );
       }),
     );

@@ -7,6 +7,36 @@ export interface InkBounds {
   maxY: number;
 }
 
+/** The SVG origin is inside the border. Include the whole card and the
+ * painted stroke radius, in the same unscaled coordinates as the ink. */
+export function cardViewport(
+  card: Pick<
+    HTMLElement,
+    'clientLeft' | 'clientTop' | 'offsetWidth' | 'offsetHeight'
+  >,
+  scrollX: number,
+  scrollY: number,
+): InkBounds {
+  const minX = scrollX - card.clientLeft;
+  const minY = scrollY - card.clientTop;
+  return {
+    minX,
+    minY,
+    maxX: minX + card.offsetWidth,
+    maxY: minY + card.offsetHeight,
+  };
+}
+
+export function visibleInk(box: InkBounds, viewport: InkBounds, width: number) {
+  const radius = width / 2;
+  return (
+    box.maxX + radius >= viewport.minX &&
+    box.maxY + radius >= viewport.minY &&
+    box.minX - radius <= viewport.maxX &&
+    box.minY - radius <= viewport.maxY
+  );
+}
+
 type Card = {getBBox(): InkBounds; nodeEl?: HTMLElement};
 const axes = [0, 1] as const;
 const BLOCK = 32;

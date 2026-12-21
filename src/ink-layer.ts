@@ -1,7 +1,7 @@
 import {attempt, Cleanup} from './lifecycle';
 import type {InkStroke} from './ink-store';
 import {CardInkText} from './card-ink-text';
-import {crossesCard} from './ink-boundary';
+import {cardViewport, crossesCard, visibleInk} from './ink-boundary';
 import type {InkBounds} from './ink-boundary';
 import {cardPreview} from './native-zoom';
 import {isTextAnchor} from './text-anchor';
@@ -23,6 +23,25 @@ export interface InkCanvas {
     getBBox(): InkBounds;
     nodeEl?: HTMLElement;
   }>;
+}
+
+// Legacy strokes inherit the original red. Keep theme presets dynamic.
+function styleStroke(el: SVGElement, stroke: InkStroke, cls = '') {
+  el.setAttribute('stroke-width', String(stroke.width));
+  const color = stroke.color;
+  const preset = color && /^[1-6]$/.test(color);
+  el.setAttribute(
+    'class',
+    preset ? (cls + ' mod-canvas-color-' + color).trim() : cls,
+  );
+  el.setAttribute(
+    'stroke',
+    preset
+      ? 'var(--canvas-color)'
+      : color === 'auto'
+        ? 'var(--text-normal)'
+        : (color ?? 'inherit'),
+  );
 }
 
 const NS = 'http://www.w3.org/2000/svg';
@@ -54,7 +73,7 @@ class Surface {
   protected foreground?: SVGGElement;
   protected readonly overflow = new Map<
     SVGPathElement,
-    {target: SVGPathElement; box: InkBounds}
+    {target: SVGPathElement; box: InkBounds; width: number}
   >();
   hasCrossing = false;
   readonly svg: SVGSVGElement;
@@ -70,7 +89,7 @@ class Surface {
   >();
 
   constructor(
-    private readonly parent: HTMLElement,
+    protected readonly parent: HTMLElement,
     private readonly world: boolean,
   ) {
     const doc = parent.ownerDocument;
@@ -158,6 +177,7 @@ class Surface {
         old.stroke.textAnchor === stroke.textAnchor &&
         old.stroke.crossing === stroke.crossing &&
         !reflow &&
+        old.stroke.color === stroke.color &&
         old.stroke.width === stroke.width
       )
         continue;
@@ -167,7 +187,7 @@ class Surface {
         : [stroke.points];
       const d = contours.map(pathData).join(' ');
       if (d !== el.getAttribute('d')) el.setAttribute('d', d);
-      el.setAttribute('stroke-width', String(stroke.width));
+      styleStroke(el, stroke);
       if (!old) el.dataset.inkId = stroke.id;
       const group = stroke.crossing === true ? this.front() : this.group;
       if (el.parentNode !== group) group.appendChild(el);
@@ -184,7 +204,7 @@ class Surface {
         }
         if (target.getAttribute('d') !== d) target.setAttribute('d', d);
         box = bounds(contours);
-        this.overflow.set(el, {target, box});
+        this.overflow.set(el, {target, box, width: stroke.width});
       } else if (this.overflow.size) this.removeTarget(el);
       this.paths.set(stroke.id, {el, stroke, contours, box});
     }
@@ -345,14 +365,9 @@ class CardSurface extends Surface {
       this.group.getAttribute('transform') ?? '',
     );
     if (!this.overflow.size) return;
-    const right = x + this.svg.clientWidth;
-    const bottom = y + this.svg.clientHeight;
-    for (const [el, {box, target}] of this.overflow) {
-      const visible =
-        box.maxX >= x &&
-        box.maxY >= y &&
-        box.minX <= right &&
-        box.minY <= bottom;
+    const viewport = cardViewport(this.parent, x, y);
+    for (const [el, {box, target, width}] of this.overflow) {
+      const visible = visibleInk(box, viewport, width);
       const display = visible ? '' : 'none';
       if (el.style.display !== display) {
         el.style.display = display;
@@ -728,8 +743,7 @@ export class InkLayer {
     if (!surface) return;
     if (!this.live) {
       const el = surface.svg.ownerDocument.createElementNS(NS, 'polyline');
-      el.setAttribute('class', 'canvas-lod-ink-preview');
-      el.setAttribute('stroke-width', String(stroke.width));
+      styleStroke(el, stroke, 'canvas-lod-ink-preview');
       this.live = {el, stroke, count: 0};
     }
     const live = this.live;

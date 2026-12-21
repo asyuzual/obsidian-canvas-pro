@@ -10,9 +10,9 @@
 
 [![Canvas Pro — visual notes, annotations and active recall](docs/screenshots/hero.png)](https://github.com/user-attachments/assets/20faad41-c1c4-42fc-8bad-9d65902430a6)
 
-**Latest release · [0.1.5](https://github.com/asyuzual/obsidian-canvas-pro/releases/tag/0.1.5)**
+**Latest release · [0.1.6](https://github.com/asyuzual/obsidian-canvas-pro/releases/tag/0.1.6)**
 
-Undo and redo now restore **table headers** along with your text. You can comment on a whole cell and sort rows without mixing up review progress for different questions. Nested Canvas loads previews as they come into view.
+**Link to a card or embed it in a note.** Edit the original and the embed updates. You can also draw curved arrows directly on the board, reuse recent colors, and scan pinned headings in a parent canvas.
 
 ## Features
 
@@ -33,7 +33,9 @@ Split large boards into child canvases. Pin important cards to the parent and na
 
 ![Pin controls in the child canvas](docs/screenshots/nested-pin-toolbar.png)
 
-Parents share the same pins. Read-only previews show text and Markdown as plain text, common local raster images inline, and other content as a reference or label. Deeper canvases and external pages are not rendered in the preview. Pin individual cards to show group contents.
+Parents share the same pins. For text cards and Markdown notes, the parent shows only the highest-level heading. If several headings share that level, the first one wins. Cards and notes without headings are hidden from the preview.
+
+Previews are read-only. Common local images appear inline. Other pins show a reference or label. Pin individual cards to show group contents. Deeper canvases and external pages stay closed.
 
 Without pins, only the title and open control appear. Only child entries created or linked through this feature show previews. Disabling the plugin leaves ordinary Canvas files and file cards.
 
@@ -60,7 +62,7 @@ For a missing child, choose **Relink** or **Remove entry**. Removing an entry al
 
 ### Text-aware ink
 
-Draw on the canvas or directly on text. Circles and underlines follow the words as you edit or resize a card.
+Open **Drawing tools** to choose a pen, arrow, line, or eraser. Circles and underlines follow the words as you edit or resize a card.
 
 | Underlines follow text | Circles follow wrapping |
 | --- | --- |
@@ -73,7 +75,12 @@ Draw on the canvas or directly on text. Circles and underlines follow the words 
 2. Click the pen, underline **first draft**, and press Esc.
 3. Change the phrase to **first rough draft** or narrow the card. The mark follows the text.
 
-Start a stroke on a card to make it move with the card. Start on the board to keep it there. New strokes that cross a card edge stay visible and can be erased from either side.
+**Arrows and lines.** Choose **Arrow** or **Line** and drag on the board. Drag the midpoint to bend the line. Double-click an interior point to remove it.
+
+- Hold Cmd (Mac) or Ctrl (Windows/Linux) near a card edge to attach an endpoint. Hold Shift to draw horizontally or vertically.
+- Turn on **Hand-drawn stroke** for a sketchy outline. Open **More** to change the dash pattern, choose the ends, or straighten a selected line.
+
+Start a pen stroke on a card to make it move with the card. Start on the board to keep it there. New strokes that cross a card edge stay visible and can be erased from either side.
 
 Strokes are saved in the canvas file and sync across open panes. A locked pane catches up when you unlock it. Use Canvas undo to restore an erased stroke.
 
@@ -122,6 +129,9 @@ Focus on a card and its directly connected notes while the rest of the canvas di
 
 | Tool | What it does |
 | --- | --- |
+| **Card links & embeds** | Jump to a card or show its current contents in a note. |
+| **Recent colors** | Reuse your last six colors across cards and groups. |
+| **Mermaid** | Read flowcharts with pastel outlines, thicker lines, and larger labels. |
 | **Tables** | Edit Markdown tables in place and toggle row and column headers independently. |
 | **Sticky notes** | Drag colorful notes onto the board. |
 | **Highlights & excerpts** | Highlight text or create a linked quote card. |
@@ -136,6 +146,16 @@ Focus on a card and its directly connected notes while the rest of the canvas di
 <summary>Watch the tools in action and learn how to use them</summary>
 
 ![Canvas editing tools in action](docs/screenshots/canvas-tools.gif)
+
+**Card links & embeds.** Select one card and open its context menu.
+
+- Choose **Copy link to card** and paste the link into a note or another card in the same vault. Follow it to open the canvas at that card.
+- Choose **Copy embed link** on a text card and paste it into a note for a live, read-only preview. Click **Open original card** to edit the source. Groups support links only.
+- Use **Extract selection to canvas** to move a linked card into a child canvas. Existing links and embeds follow the original. Duplicates get their own identity.
+
+**Recent colors.** Open the color palette on a card or group to reuse a preset or custom color. Picking a color again moves it to the front.
+
+**Mermaid.** Write a `mermaid` code block in a Canvas card. Canvas Pro styles supported flowcharts automatically, keeping color groups distinct and leaving your diagram source unchanged.
 
 **Tables.** In Live Preview, place the cursor in a Canvas text card and click **Insert table** on the card toolbar. New 3 × 3 tables start without header styling. Existing tables keep their current appearance.
 
@@ -196,9 +216,11 @@ Try the [Japanese and French sample boards](docs/examples/languages/README.md) i
 
 ## Privacy & compatibility
 
-Review scheduling runs locally. Canvas files store ink, comments, table header settings, and nested canvas metadata. Excalidraw is optional. The interface supports English and Chinese.
+Review scheduling runs locally. Canvas files store ink, drawn lines and arrows, comments, table header settings, card IDs, and nested canvas metadata. Recent colors and a lookup table for linked cards stay on this device. Excalidraw is optional. The interface supports English and Chinese.
 
-When you link or relink a child canvas, typing in the picker lists vault files once per dialog to find `.canvas` paths. The search does not read file contents. Canvas Pro writes to the clipboard only when you choose to copy cards or a diagnostic report. It does not read your clipboard. Obsidian handles paste.
+When you link or relink a child canvas, typing in the picker lists vault files once per dialog to find `.canvas` paths. The search does not read file contents.
+
+Canvas Pro writes to the clipboard when you copy cards, links, embeds, lines, arrows, recovered comments, or diagnostics. When you paste on the board, it checks the pasted text for a Canvas Pro line or arrow. Obsidian handles other pastes.
 
 <details>
 <summary>Technical notes and troubleshooting</summary>

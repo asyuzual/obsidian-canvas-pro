@@ -3,6 +3,7 @@ import fc from 'fast-check';
 import {check} from './property';
 import type {Point} from './text-anchor';
 import assert from 'node:assert/strict';
+import {CanvasInk} from './canvas-ink';
 import {InkLayer} from './ink-layer';
 import type {InkStroke} from './ink-store';
 
@@ -65,7 +66,8 @@ function fixture(scale = 1) {
   }
   const root = new Svg('canvas');
   const doc = {
-    defaultView: {
+    defaultView: Object.assign(new EventTarget(), {
+      AbortController,
       MutationObserver: class {
         constructor(callback: MutationCallback) {
           changed = nodes =>
@@ -82,7 +84,7 @@ function fixture(scale = 1) {
         observe() {}
         disconnect() {}
       },
-    },
+    }),
     elementsFromPoint: () => {
       probes++;
       return target ? [target] : [];
@@ -143,6 +145,7 @@ function fixture(scale = 1) {
   };
   return {
     add,
+    canvasEl,
     layer,
     nodes,
     surfaces: root.children,
@@ -485,3 +488,144 @@ void test('a card shields world ink, while distant cards do not force a DOM hit 
       },
     ),
   ));
+
+// Drive the same listeners as a real board, including the capture loss
+// generated when the host releases the pointer during finalization.
+function drawingFixture() {
+  const f = fixture();
+  f.layer.destroy();
+  const win = f.canvasEl.ownerDocument.defaultView!;
+  const host = Object.assign(new EventTarget(), {
+    ownerDocument: f.canvasEl.ownerDocument,
+    focus() {},
+    contains: () => true,
+    closest: () => null,
+    classList: {toggle() {}, remove() {}},
+    setPointerCapture() {},
+    hasPointerCapture: () => true,
+    releasePointerCapture() {
+      send('lostpointercapture');
+    },
+  });
+  // Node's EventTarget has no DOM tree. Dispatch straight to the listener.
+  const wrapperEl = Object.assign(host, {
+    parentElement: host,
+  }) as unknown as HTMLElement;
+  let saves = 0;
+  const board = {
+    canvasEl: f.canvasEl,
+    getIntersectingNodes: () => [],
+    wrapperEl,
+    nodes: new Map<string, never>(),
+    data: {} as Record<string, unknown>,
+    view: {file: {}},
+    readonly: false,
+    history: {data: [{}]},
+    requestPushHistory: {run() {}},
+    pushHistory() {},
+    getData() {
+      return this.data;
+    },
+    requestSave() {
+      saves++;
+    },
+    clear() {},
+    importData() {},
+  };
+  function send(type: string, x = 0, id = 1) {
+    const target = type === 'blur' ? win : host;
+    target.dispatchEvent(
+      Object.assign(new Event(type), {
+        pointerId: id,
+        clientX: x,
+        clientY: x,
+        button: 0,
+        buttons: 1,
+        isPrimary: true,
+        key: 'Escape',
+      }),
+    );
+  }
+  const ink = new CanvasInk(board, message => assert.fail(message));
+  ink.setTool('pen');
+  return {
+    board,
+    send,
+    saves: () => saves,
+    paths: (surface: 'front' | 'world') => f.ink(surface),
+    [Symbol.dispose]: () => ink.destroy(),
+  };
+}
+
+void test('any order of pointer termination saves the last real samples exactly once', () =>
+  check(
+    fc.asyncProperty(
+      fc.array(
+        fc.constantFrom(
+          'pointerup',
+          'pointercancel',
+          'lostpointercapture',
+          'blur',
+        ),
+        {minLength: 1, maxLength: 9},
+      ),
+      async events => {
+        using f = drawingFixture();
+        f.send('pointerdown', 10);
+        f.send('pointermove', 30);
+        f.send('pointercancel', 0, 2);
+        for (const type of events) f.send(type, type === 'pointerup' ? 50 : 0);
+        assert.equal(f.saves(), 1);
+        const block = f.board.data.canvasLodInk as {strokes: InkStroke[]};
+        assert.equal(block.strokes.length, 1);
+        const expected = events[0] === 'pointerup' ? [10, 30, 50] : [10, 30];
+        assert.deepEqual(
+          block.strokes[0].points,
+          expected.map(x => [x, x]),
+        );
+        assert.equal(f.paths('front').length, 1);
+        await Promise.resolve();
+        assert.equal(f.paths('front').length, 0);
+        assert.equal(f.paths('world')[0].dataset.inkId, block.strokes[0].id);
+      },
+    ),
+  ));
+
+void test('Escape, locking and switching files discard the draft even if capture is lost', () =>
+  check(
+    fc.property(
+      fc.constantFrom('escape', 'lock', 'switch'),
+      fc.constantFrom(
+        'blur',
+        'pointercancel',
+        'lostpointercapture',
+        'pointerup',
+      ),
+      (reason, event) => {
+        using f = drawingFixture();
+        f.send('pointerdown', 10);
+        f.send('pointermove', 20);
+        if (reason === 'escape') f.send('keydown');
+        if (reason === 'lock') f.board.readonly = true;
+        if (reason === 'switch') f.board.view.file = {};
+        f.send(event);
+        assert.equal(f.saves(), 0);
+        assert.equal(f.paths('front').length, 0);
+      },
+    ),
+  ));
+
+void test('painting a saved stroke cannot clear the next in-progress preview', async () => {
+  using f = drawingFixture();
+  f.send('pointerdown', 10);
+  f.send('pointerup', 20);
+  f.send('pointerdown', 30, 2);
+  f.send('pointermove', 40, 2);
+  await Promise.resolve();
+  assert.equal(f.paths('world').length, 1);
+  assert.equal(f.paths('front').length, 1);
+  f.send('pointerup', 50, 2);
+  await Promise.resolve();
+  assert.equal(f.paths('world').length, 2);
+  assert.equal(f.paths('front').length, 0);
+});
