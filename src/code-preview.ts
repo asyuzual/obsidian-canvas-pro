@@ -58,7 +58,7 @@ export function installCodePreview(host: HTMLElement, diagramsOnly = false) {
         el
           .closest('.mermaid')
           ?.closest(
-            '.canvas-lod-typography .canvas-node, html.canvas-lod-sized .mod-inside-iframe, .canvas-lod-margin-editor',
+            '.canvas-lod-typography .canvas-node, html.canvas-lod-sized .mod-inside-iframe, .canvas-lod-margin-editor, .canvas-lod-embedded',
           )
       ) {
         const undo = attempt('Mermaid flowchart', () => decorateFlowchart(el));

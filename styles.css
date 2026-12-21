@@ -225,7 +225,7 @@ html.canvas-lod-sized .mod-inside-iframe.is-live-preview .cm-content {
 
 /* Paint behind the glyphs without changing line breaks or ink positions.
    Keep tagged highlights, search results and hidden recall answers native. */
-:is(.canvas-lod-typography, .canvas-lod-margin-editor, html.canvas-lod-sized .mod-inside-iframe) .markdown-rendered
+:is(.canvas-lod-typography, .canvas-lod-margin-editor, .canvas-lod-embedded, html.canvas-lod-sized .mod-inside-iframe) .markdown-rendered
   mark:not([data-highlight]:not([data-highlight=""]), [data-cif-hidden="true"], .obsidian-search-match-highlight, [style*="background"]),
 :is(html.canvas-lod-sized .mod-inside-iframe, .canvas-lod-margin-editor)
   :is(.cm-highlight, .cm-formatting-highlight):not([class*="cm-highlight-"], .obsidian-search-match-highlight, [style*="background"]) {
@@ -1474,7 +1474,7 @@ html.canvas-lod-sized.canvas-lod-sticky:not(.canvas-lod-borderless) > body {
 
 /* Keep Mermaid's native layout and hit targets in reading mode and Live Preview.
    The card editor has its own document, so scope both sides explicitly. */
-:is(.canvas-lod-typography .canvas-node, html.canvas-lod-sized .mod-inside-iframe, .canvas-lod-margin-editor) .mermaid {
+:is(.canvas-lod-typography .canvas-node, html.canvas-lod-sized .mod-inside-iframe, .canvas-lod-margin-editor, .canvas-lod-embedded) .mermaid {
   --cif-paper: var(--background-primary);
   --cif-violet: #987afa;
   --cif-mint: #26ba9b;
@@ -1610,4 +1610,108 @@ html.canvas-lod-sized.canvas-lod-sticky:not(.canvas-lod-borderless) > body {
 .modal .canvas-lod-recovery-text {
   width: 100%;
   resize: vertical;
+}
+
+/* A single card inside a Markdown embed. Keep normal canvas previews native. */
+.canvas-lod-embedded {
+  --cp-embed-color: var(--background-modifier-border-hover);
+
+  display: block;
+  box-sizing: border-box;
+  min-width: 0;
+  width: 100%;
+  padding: .6em .9em .45em;
+  margin-block: .65em;
+  border: 1px solid color-mix(in srgb, var(--cp-embed-color) 55%, var(--background-primary));
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--cp-embed-color) 5%, var(--background-primary));
+  color: var(--text-normal);
+  font: var(--font-text-size, 1rem)/var(--line-height-normal) var(--font-text);
+  white-space: normal;
+  text-align: start;
+  overflow-wrap: anywhere;
+
+  &.canvas-lod-embedded-preset {
+    --cp-embed-color: var(--canvas-color);
+  }
+
+  > .canvas-lod-embedded-head {
+    display: flex;
+    align-items: center;
+    gap: .28em;
+    margin-inline: -.32em;
+
+    > .clickable-icon {
+      flex: none;
+      padding: 4px;
+      color: var(--text-muted);
+
+      --icon-size: 16px;
+    }
+
+    > .clickable-icon:hover {
+      color: var(--text-accent);
+    }
+
+    > .clickable-icon[aria-expanded="false"] {
+      transform: rotate(-90deg);
+    }
+  }
+
+  .canvas-lod-embedded-title {
+    flex: 1;
+    font-weight: var(--font-semibold);
+    font-size: 1.07em;
+    line-height: 1.35;
+    min-width: 0;
+  }
+
+  > .canvas-lod-embedded-body {
+    font-size: .95em;
+    user-select: text;
+    cursor: text;
+
+    --p-spacing: .65em;
+
+    > div > :first-child {
+      margin-block-start: .35em;
+    }
+
+    > div > :last-child {
+      margin-block-end: .35em;
+    }
+  }
+
+  > button.canvas-lod-embedded-source {
+    display: flex;
+    align-items: center;
+    gap: .4em;
+    margin-top: .28em;
+    max-width: 100%;
+    box-shadow: none;
+    background: transparent;
+    padding: .22em 0;
+    color: var(--text-muted);
+    font-size: .78em;
+    line-height: 1.4;
+    height: auto;
+    cursor: pointer;
+
+    --icon-size: 1.05em;
+
+    > span:first-child {
+      display: flex;
+    }
+
+    > span:last-child {
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      text-align: start;
+    }
+
+    &:hover {
+      color: var(--text-accent);
+    }
+  }
 }

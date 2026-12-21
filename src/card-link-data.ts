@@ -91,3 +91,17 @@ export function cardLink(vault: string, path: string, data: AllCanvasNodeData) {
     ')'
   );
 }
+
+const embedPrefix = '#^cp-';
+
+export function embedId(subpath: string | undefined) {
+  if (!subpath?.startsWith(embedPrefix)) return;
+  const value = subpath.slice(embedPrefix.length);
+  return validLinkId(value) ? value : undefined;
+}
+
+export function cardEmbed(path: string, id: string) {
+  if (!validLinkId(id) || !/\.canvas$/i.test(path) || /[#|[\]\r\n]/.test(path))
+    throw Error('Invalid card embed');
+  return '![[' + path + embedPrefix + id + ']]';
+}

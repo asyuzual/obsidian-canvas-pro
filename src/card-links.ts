@@ -9,6 +9,7 @@ import {
   type Address,
   assignIdentity,
   cardLink,
+  cardEmbed,
   clearCopiedLinks,
   identity,
   ownsAddress,
@@ -38,7 +39,22 @@ function index(app: App) {
   return map;
 }
 
+// Notify mounted embeds only after the address book has been updated.
+const listeners = new WeakMap<App, () => void>();
+
+export function observeAddresses(plugin: Plugin, refresh: () => void) {
+  listeners.set(plugin.app, refresh);
+  plugin.register(() => {
+    if (listeners.get(plugin.app) === refresh) listeners.delete(plugin.app);
+  });
+}
+
+export function cardAddress(app: App, id: string) {
+  return index(app).get(id);
+}
+
 function persist(app: App) {
+  attempt('refresh card addresses', () => listeners.get(app)?.());
   if (
     !attempt('save card addresses', () => {
       app.saveLocalStorage(cacheKey, [...index(app)]);
@@ -126,12 +142,27 @@ export function canLink(value: unknown) {
   );
 }
 
-export async function copyLink(app: App, value: unknown) {
+export function canEmbed(value: unknown) {
+  const board = value as NestedBoard;
+  const data = selected(board)?.getData();
+  return !!data && data.type !== 'group' && canLink(value);
+}
+
+export async function copyLink(app: App, value: unknown, embed = false) {
   const board = value as NestedBoard;
   try {
     const card = selected(board);
     const file = board.view.file;
     if (!card || !file || !canLink(board)) throw Error('Stale selection');
+    if (embed && (!canEmbed(board) || /[#|[\]\r\n]/.test(file.path))) {
+      new Notice(
+        label(
+          '请选择单张卡片，并检查画布路径中的特殊字符。',
+          'Select one card and check the canvas path for special characters.',
+        ),
+      );
+      return false;
+    }
     let data = card.getData();
     const id = identity(data);
     // A restored copy left by a native undo may share both IDs with
@@ -160,11 +191,17 @@ export async function copyLink(app: App, value: unknown) {
         throw Error('Stale link');
     }
     rehome(app, file.path, [data]);
-    const text = cardLink(app.vault.getName(), file.path, data);
+    const text = embed
+      ? cardEmbed(file.path, identity(data)!)
+      : cardLink(app.vault.getName(), file.path, data);
     await board.wrapperEl.ownerDocument.defaultView!.navigator.clipboard.writeText(
       text,
     );
-    new Notice(label('已复制卡片链接', 'Card link copied'));
+    new Notice(
+      embed
+        ? label('已复制卡片嵌入链接', 'Card embed copied')
+        : label('已复制卡片链接', 'Card link copied'),
+    );
     return true;
   } catch {
     new Notice(
@@ -300,4 +337,5 @@ export function registerLinks(plugin: Plugin, nav: NestedNavigation) {
   plugin.registerEvent(
     workspace.on('window-open', (_, win) => listen(win.document)),
   );
+  return open;
 }

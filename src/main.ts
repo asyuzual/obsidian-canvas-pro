@@ -1,3 +1,4 @@
+import {installCardEmbeds} from './card-embed';
 import {RecoveryModal} from './comment-recovery-modal';
 import {registerLinks} from './card-links';
 import {label, setReleaseLanguage} from './language';
@@ -184,7 +185,10 @@ export default class CanvasLodPlugin extends Plugin {
     this.stopped = false;
     if (BILINGUAL_RELEASE)
       setReleaseLanguage(attempt('language', () => getLanguage()) ?? 'en');
-    attempt('card links', () => registerLinks(this, this.nav));
+    const openCard = attempt('card links', () => registerLinks(this, this.nav));
+    const embeds =
+      !!openCard &&
+      !!attempt('card embeds', () => installCardEmbeds(this, openCard));
     this.addCommand({
       id: 'recover-comments',
       name: label('恢复评论草稿', 'Recover comment drafts'),
@@ -204,7 +208,7 @@ export default class CanvasLodPlugin extends Plugin {
     );
     if (this.directions) this.register(this.directions.destroy);
     attempt('card actions', () =>
-      registerCardActions(this, (menu, board, unchanged) => {
+      registerCardActions(this, embeds, (menu, board, unchanged) => {
         const view = this.currentView();
         if (!view || canvasOf(view) !== board) return;
         const session = this.sessions.get(view);

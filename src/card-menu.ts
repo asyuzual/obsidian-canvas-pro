@@ -1,4 +1,4 @@
-import {canLink, copyLink} from './card-links';
+import {canEmbed, canLink, copyLink} from './card-links';
 import {Notice, setTooltip, View} from 'obsidian';
 import {hasNativeControls, iconButton} from './tool-button';
 import type {EventRef, Menu, Plugin} from 'obsidian';
@@ -173,6 +173,7 @@ export function installSelectionTools(
 
 export function registerCardActions(
   plugin: Plugin,
+  embeds: boolean,
   addStudyItems: (
     menu: Menu,
     canvas: unknown,
@@ -197,6 +198,19 @@ export function registerCardActions(
       icon: 'link',
       run: (c: unknown) => {
         void copyLink(plugin.app, c);
+        return true;
+      },
+    },
+    {
+      id: 'copy-card-embed',
+      name: label('复制卡片嵌入链接', 'Copy embed link'),
+      title: (c: unknown) =>
+        embeds && canEmbed(c)
+          ? label('复制卡片嵌入链接', 'Copy embed link')
+          : undefined,
+      icon: 'panels-top-left',
+      run: (c: unknown) => {
+        void copyLink(plugin.app, c, true);
         return true;
       },
     },
@@ -288,6 +302,7 @@ export function registerCardActions(
     attempt(name, () => plugin.registerEvent(workspace.on(name, show)));
   }
   for (const action of actions) {
+    if (action.id === 'copy-card-embed' && !embeds) continue;
     attempt(action.id, () =>
       plugin.addCommand({
         id: action.id,

@@ -1,8 +1,9 @@
+import {embedControls, refreshCardEmbeds} from './card-embed';
 import {installCloneGuard} from './card-links';
 import type {App, FileView, View} from 'obsidian';
 import {CanvasDrawings, supportsDrawing} from './canvas-drawing';
 import {CanvasInk, supportsInk} from './canvas-ink';
-import {watchMarginNotes} from './canvas-import';
+import {onCanvasImport, watchMarginNotes} from './canvas-import';
 import {installCardTables} from './card-tables';
 import {installCardBorders} from './card-borders';
 import {installCodePreview} from './code-preview';
@@ -67,6 +68,15 @@ export class CanvasSession extends Features {
   ) {
     super();
     const {canvas, layer} = host;
+    this.mount(label('卡片嵌入控件', 'Card embed controls'), () =>
+      layer ? embedControls(layer) : null,
+    );
+    this.mount(label('同步引用卡片', 'Refresh embedded cards'), () => {
+      if (!canvas || typeof canvas !== 'object') return null;
+      return onCanvasImport(canvas, () =>
+        refreshCardEmbeds(app, (view as FileView).file?.path),
+      );
+    });
     this.mount(label('卡片链接副本', 'Card link copies'), () =>
       installCloneGuard(canvas),
     );
