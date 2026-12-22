@@ -1,4 +1,3 @@
-import {Notice} from 'obsidian';
 import {
   supportsDrawingStore,
   supportsPointerInput,
@@ -12,6 +11,7 @@ import {label} from './language';
 import {sameData} from './json-data';
 import {dragLine, type LineDrag} from './line-edit';
 import {newSketchSeed} from './line-stroke';
+import {LinePins} from './line-pins';
 import {LineScene} from './line-scene';
 import {LineStore, validLine} from './line-store';
 import {
@@ -62,22 +62,34 @@ export interface LineSelection {
   };
 }
 
+function styleOf({
+  color,
+  width,
+  dash,
+  sketch,
+  smooth,
+  start,
+  end,
+}: LineStyle): LineStyle {
+  return {color, width, dash, sketch, smooth, start, end};
+}
+
 export class CanvasLines {
   private readonly cleanup = new Cleanup();
   private readonly scene: LineScene;
   private readonly store: LineStore;
   private readonly host: HTMLElement;
   private readonly win: Window & typeof globalThis;
-  private readonly pins: MutationObserver;
+  private readonly pins: LinePins;
   onSelection?: (state?: LineSelection) => void;
   private readonly byId = new Map<string, CanvasLine>();
-  private readonly pinned = new Map<Element, Set<string>>();
   private readonly styles: Record<LineTool, LineStyle> = {
     line: {...baseStyle, sketch: true},
     arrow: {...baseStyle, sketch: true, end: 'arrow'},
   };
   private tool?: LineTool;
   private selected?: string;
+  private controls?: LineSelection;
   private file?: unknown;
   private drag?: Gesture;
   private frame?: number;
@@ -91,25 +103,23 @@ export class CanvasLines {
   };
   private scale = 1;
 
-  constructor(private readonly board: Board) {
+  constructor(
+    private readonly board: Board,
+    private readonly notify: (message: string) => void,
+  ) {
     this.host = board.wrapperEl;
     this.win = this.host.ownerDocument.defaultView!;
     try {
       this.scene = new LineScene(board.canvasEl);
       this.cleanup.add(() => this.scene.destroy());
-      this.store = new LineStore(board, () => this.refresh());
+      this.store = new LineStore(board, cards => this.refresh(cards));
       this.cleanup.add(() => this.store.destroy());
-      this.pins = new this.win.MutationObserver(changes => {
-        const dirty = new Set<string>();
-        for (const change of changes)
-          for (const id of this.pinned.get(change.target as Element) ?? [])
-            dirty.add(id);
-        for (const id of dirty) {
-          const line = this.byId.get(id);
-          if (line && id !== this.drag?.draft.id) this.paint(line);
-        }
-      });
-      this.cleanup.add(() => this.pins.disconnect());
+      this.pins = new LinePins(
+        this.win.MutationObserver,
+        id => this.card(id)?.nodeEl,
+        ids => this.repaint(ids),
+      );
+      this.cleanup.add(() => this.pins.destroy());
       const abort = new this.win.AbortController();
       const capture = {capture: true, signal: abort.signal};
       this.cleanup.add(() => abort.abort());
@@ -203,12 +213,19 @@ export class CanvasLines {
     this.scene.paint(shape);
     if (line.id === this.selected) this.scene.handles(shape);
   }
-  private refresh() {
+  private repaint(ids: ReadonlySet<string>) {
+    for (const id of ids) {
+      const line = this.byId.get(id);
+      if (line && id !== this.drag?.draft.id) this.paint(line);
+    }
+  }
+  private refresh(cards?: ReadonlySet<string>) {
     const file = this.board.view.file;
     const rows = this.store.all() ?? [];
     if (file !== this.file) {
       this.exit();
       this.file = file;
+      cards = undefined;
     }
     if (
       this.drag &&
@@ -216,41 +233,32 @@ export class CanvasLines {
       !rows.some(row => sameData(row, this.drag?.before))
     )
       this.cancel();
-    const ids = new Set<string>();
+    const dirty = new Set<string>();
     for (const line of rows) {
-      ids.add(line.id);
-      if (
-        (line.from || line.to || this.byId.get(line.id) !== line) &&
-        this.drag?.draft.id !== line.id
-      )
-        this.paint(line);
+      const before = this.byId.get(line.id);
+      if (before === line) continue;
+      this.pins.update(before, line);
+      if (!sameData(before, line)) dirty.add(line.id);
       this.byId.set(line.id, line);
     }
-    for (const id of this.byId.keys())
-      if (!ids.has(id)) {
+    // readLines guarantees unique IDs. After the upserts, all current
+    // IDs are present, so equal sizes rule out any removals.
+    if (this.byId.size > rows.length) {
+      const ids = new Set(rows.map(line => line.id));
+      for (const [id, line] of this.byId) {
+        if (ids.has(id)) continue;
+        this.pins.update(line);
         this.scene.remove(id);
         this.byId.delete(id);
       }
-    this.observePins();
-    if (this.selected) this.select(this.current());
-  }
-  // Observe only the two endpoint cards of bound lines. Panning is handled
-  // by the parent Canvas transform, not by a per-frame shape redraw.
-  private observePins() {
-    this.pins.disconnect();
-    this.pinned.clear();
-    for (const line of this.byId.values()) {
-      if (!line.from && !line.to) continue;
-      for (const anchor of [line.from, line.to]) {
-        const el = anchor && this.card(anchor.node)?.nodeEl;
-        if (!el) continue;
-        let ids = this.pinned.get(el);
-        if (!ids) {
-          this.pinned.set(el, (ids = new Set()));
-          this.pins.observe(el, {attributes: true, attributeFilter: ['style']});
-        }
-        ids.add(line.id);
-      }
+    }
+    this.pins.sync(cards, dirty);
+    this.repaint(dirty);
+    // A background update owns the line data, never the keyboard focus.
+    if (this.selected) {
+      const current = this.current();
+      if (current) this.showControls(current);
+      else this.exit();
     }
   }
   toggle(tool: LineTool) {
@@ -267,36 +275,53 @@ export class CanvasLines {
   private select(line?: CanvasLine, tool?: LineTool) {
     this.tool = tool;
     if (line?.id !== this.selected) {
+      this.controls = undefined;
       this.scene.precision = false;
       this.scene.editPoints = false;
     }
     this.selected = line?.id;
     this.host.classList.toggle('cp-line-drawing', !!tool);
     this.scene.handles(line && this.resolve(line), line ? this.scene.scale : 1);
+    this.showControls(line, tool);
+    if (line || tool) this.host.focus({preventScroll: true});
+  }
+
+  // Keep the tray open across geometry changes. Actions read the current
+  // line at click time, and callbacks from a replaced toolbar are inert.
+  private showControls(line?: CanvasLine, tool?: LineTool) {
     if (!line && !tool) {
+      this.controls = undefined;
       this.onSelection?.();
       return;
     }
+    const style = line ? styleOf(line) : this.styles[tool!];
+    if (
+      line &&
+      this.controls?.edit &&
+      this.controls.edit.precision === this.scene.precision &&
+      sameData(this.controls.style, style)
+    )
+      return;
     this.scale = this.scene.scale;
-    const style = line ?? this.styles[tool!];
-    this.onSelection?.({
+    const active = () =>
+      this.controls === controls && !this.drag && !this.blocked();
+    const edit = (run: (current: CanvasLine) => void) => () => {
+      const current = this.current();
+      if (current && active()) run(current);
+    };
+    const controls: LineSelection = {
       tool:
         tool ??
         (style.start === 'none' && style.end === 'none' ? 'line' : 'arrow'),
       style,
       change: update => {
-        if (
-          this.blocked() ||
-          this.current() !== line ||
-          this.tool !== tool ||
-          this.drag
-        )
-          return;
-        if (line) {
-          const next = {...line, ...update};
+        if (!active()) return;
+        const current = this.current();
+        if (current) {
+          const next = {...current, ...update};
           if (update.sketch && !next.sketchSeed)
             next.sketchSeed = newSketchSeed();
-          this.save(line, next);
+          this.save(current, next);
         } else if (tool) {
           Object.assign(this.styles[tool], update);
           this.select(undefined, tool);
@@ -305,18 +330,20 @@ export class CanvasLines {
       edit: line
         ? {
             precision: this.scene.precision,
-            togglePrecision: () => {
-              if (this.current() !== line || this.drag) return;
+            togglePrecision: edit(current => {
               this.scene.precision = !this.scene.precision;
-              this.select(line);
-            },
-            duplicate: () => this.duplicate(line),
-            remove: () => this.save(line),
-            straighten: () => this.save(line, this.straight(line)),
+              this.select(current);
+            }),
+            duplicate: edit(current => this.duplicate(current)),
+            remove: edit(current => this.save(current)),
+            straighten: edit(current =>
+              this.save(current, this.straight(current)),
+            ),
           }
         : undefined,
-    });
-    this.host.focus({preventScroll: true});
+    };
+    this.controls = controls;
+    this.onSelection?.(controls);
   }
   private straight(line: CanvasLine) {
     const points = this.resolve(line).points;
@@ -340,7 +367,7 @@ export class CanvasLines {
     if (!attempt('save line', () => this.store.commit(before, after))) {
       if (before) this.paint(before);
       else if (after) this.scene.remove(after.id);
-      new Notice(
+      this.notify(
         label(
           '未能保存线条，请检查画布锁定状态或外部修改。',
           'Line not saved. Check for a locked or changed canvas.',
@@ -356,15 +383,14 @@ export class CanvasLines {
     if (after) {
       this.byId.set(after.id, after);
       this.scene.paint(this.resolve(after));
-      const {color, width, dash, sketch, smooth, start, end} = after;
-      const type = start === 'none' && end === 'none' ? 'line' : 'arrow';
-      this.styles[type] = {color, width, dash, sketch, smooth, start, end};
+      const type =
+        after.start === 'none' && after.end === 'none' ? 'line' : 'arrow';
+      this.styles[type] = styleOf(after);
     }
-    if (
-      before?.from?.node !== after?.from?.node ||
-      before?.to?.node !== after?.to?.node
-    )
-      this.observePins();
+    this.pins.update(before, after);
+    const dirty = new Set<string>();
+    this.pins.sync(new Set(), dirty);
+    this.repaint(dirty);
     this.select(after);
   }
   private duplicate(line: CanvasLine) {

@@ -106,19 +106,36 @@ export function editLines(data: Data, before?: CanvasLine, after?: CanvasLine) {
 const panes = new Set<LineStore>();
 export class LineStore {
   private readonly stop: () => void;
-  private queued = false;
+  private pending?: Set<string> | null;
   constructor(
     private board: DrawingStoreHost,
-    private refresh: () => void,
+    private refresh: (cards?: ReadonlySet<string>) => void,
   ) {
-    this.stop = onCanvasImport(board, () => {
-      if (this.queued) return;
-      this.queued = true;
-      // Canvas assigns top-level metadata after importData returns.
-      queueMicrotask(() => {
-        this.queued = false;
-        if (panes.has(this)) this.refresh();
-      });
+    this.stop = onCanvasImport(board, (input, replace) => {
+      if (this.pending === undefined) {
+        this.pending = new Set();
+        // The host assigns top-level metadata after importData returns.
+        queueMicrotask(() => {
+          const cards = this.pending;
+          this.pending = undefined;
+          if (panes.has(this)) this.refresh(cards ?? undefined);
+        });
+      }
+      // A full or ambiguous import dominates every delta in this batch.
+      if (this.pending === null) return;
+      const nodes = (input as {nodes?: unknown} | null)?.nodes;
+      if (replace || !Array.isArray(nodes)) {
+        this.pending = null;
+        return;
+      }
+      for (const node of nodes as unknown[]) {
+        const id = (node as {id?: unknown} | null)?.id;
+        if (typeof id !== 'string' || !id) {
+          this.pending = null;
+          return;
+        }
+        this.pending.add(id);
+      }
     });
     panes.add(this);
   }
@@ -157,7 +174,7 @@ export class LineStore {
         attempt('peer line history', () =>
           peer.board.pushHistory(peer.board.getData()),
         );
-        peer.refresh();
+        peer.refresh(new Set());
       });
     }
     return true;

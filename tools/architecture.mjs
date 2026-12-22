@@ -58,6 +58,7 @@ function checkBoundaries() {
   const errors = cycles.map(path => 'Cycle: ' + path.join(' -> '));
   const owners = new Map([
     ['view-sync', []],
+    ['line-pins', []],
     ['lifecycle', []],
     ['session-sync', ['src/lifecycle.ts']],
     ['drawing-host', ['src/canvas-method.ts']],

@@ -195,7 +195,7 @@ export class CanvasSession extends Features {
     });
     this.mount(label('箭头和线段', 'Arrows and lines'), () => {
       if (!supportsLines(canvas)) return null;
-      this.lines = new CanvasLines(canvas);
+      this.lines = new CanvasLines(canvas, message => new Notice(message));
       connectTools();
       return this.lines;
     });
