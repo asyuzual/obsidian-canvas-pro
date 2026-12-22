@@ -32,9 +32,16 @@ export function color(el: SVGElement | HTMLElement, value: string) {
 
 // Keep the same SVG nodes while dragging. Only a style or marker change
 // can change the number of paths.
-function draw(group: SVGGElement, line: CanvasLine) {
+function draw(group: SVGGElement, line: CanvasLine, contours?: Point[][]) {
   const parts = segments(line);
   const paths = strokePaths(line, parts);
+  // Wrapped underlines keep one selection, hit target, and undo entry.
+  for (let i = 1; contours && i < contours.length; i++) {
+    const fragment = {...line, points: contours[i]};
+    const next = strokePaths(fragment, segments(fragment));
+    paths.bodies.push(...next.bodies);
+    paths.hit += ' ' + next.hit;
+  }
   const {width, dash} = line;
   const dashes =
     dash === 'solid'
@@ -92,7 +99,7 @@ export class LineScene {
   }
   private readonly entries = new Map<
     string,
-    {group: SVGGElement; shape: CanvasLine}
+    {group: SVGGElement; shape: CanvasLine; contours?: Point[][]}
   >();
   constructor(parent: HTMLElement) {
     this.root = svg(parent, 'svg', 'cp-lines');
@@ -117,15 +124,20 @@ export class LineScene {
     this.entries.get(id)?.group.remove();
     this.entries.delete(id);
   }
-  paint(line: CanvasLine) {
+  paint(line: CanvasLine, contours?: Point[][]) {
     const entry = this.entries.get(line.id);
     // Bound lines may be invalidated by unrelated card style or selection
     // changes. Compare the resolved geometry before invoking the brush.
-    if (entry && sameData(entry.shape, line)) return;
+    if (
+      entry &&
+      sameData(entry.shape, line) &&
+      sameData(entry.contours, contours)
+    )
+      return;
     const group = entry?.group ?? svg(this.lines, 'g', 'cp-line');
     if (!entry) group.dataset.cpLine = line.id;
-    draw(group, line);
-    this.entries.set(line.id, {group, shape: line});
+    draw(group, line, contours);
+    this.entries.set(line.id, {group, shape: line, contours});
   }
   highlight(match?: {point: Point; box: InkBounds}, scale = 1) {
     if (!match) {

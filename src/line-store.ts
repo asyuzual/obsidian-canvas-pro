@@ -1,8 +1,14 @@
 import type {DrawingStoreHost} from './drawing-host';
 import {onCanvasImport} from './canvas-import';
 import {sameData} from './json-data';
-import {attempt} from './lifecycle';
-import {maxPoints, type CanvasLine, type Anchor} from './line-geometry';
+import {attempt, Cleanup} from './lifecycle';
+import {observeMethod} from './canvas-method';
+import {
+  maxPoints,
+  type CanvasLine,
+  type Anchor,
+  type LineTextAnchor,
+} from './line-geometry';
 
 const field = 'canvasProLines';
 const ends = new Set(['none', 'arrow', 'triangle', 'dot', 'bar']);
@@ -103,9 +109,39 @@ export function editLines(data: Data, before?: CanvasLine, after?: CanvasLine) {
   return next;
 }
 
+type Match = {line: CanvasLine; anchor: LineTextAnchor; file: unknown};
+
+function withAnchors(
+  board: DrawingStoreHost,
+  matches: ReadonlyMap<string, Match>,
+) {
+  if (board.readonly) return;
+  const rows = readLines(board.data);
+  if (!rows) return;
+  const accepted = new Map<string, Match>();
+  const lines = rows.map(line => {
+    const match = matches.get(line.id);
+    if (
+      !match ||
+      board.view.file !== match.file ||
+      !sameData(line, match.line) ||
+      !board.nodes.get(match.anchor.node)
+    )
+      return line;
+    accepted.set(line.id, match);
+    return {...line, textAnchor: match.anchor};
+  });
+  if (!accepted.size) return;
+  const previous = board.data;
+  const next = {...previous, [field]: {...(previous[field] as Data), lines}};
+  return {previous, next, accepted};
+}
+
 const panes = new Set<LineStore>();
 export class LineStore {
   private readonly stop: () => void;
+  private readonly cleanup = new Cleanup();
+  private readonly legacy = new Map<string, Match>();
   private pending?: Set<string> | null;
   constructor(
     private board: DrawingStoreHost,
@@ -142,6 +178,50 @@ export class LineStore {
   all() {
     return readLines(this.board.data);
   }
+  // Reading a legacy board must not trigger a save. Fold successful matches
+  // into the next native save, in a single pass, only for unchanged lines.
+  remember(line: CanvasLine, anchor: LineTextAnchor) {
+    const file = this.board.view.file;
+    if (!file || this.board.readonly) return;
+    if (!this.legacy.size && !this.watchSave()) return;
+    this.legacy.set(line.id, {file, line, anchor});
+  }
+
+  private watchSave() {
+    const c = this.board;
+    let staged: ReturnType<typeof withAnchors>;
+    return observeMethod(c, 'requestSave', this.cleanup, {
+      before: () => {
+        staged = withAnchors(c, this.legacy);
+        if (staged) c.data = staged.next;
+      },
+      after: (_input, _replace, completed) => {
+        const update = staged;
+        staged = undefined;
+        if (!completed) {
+          if (update && c.data === update.next) c.data = update.previous;
+          return;
+        }
+        this.legacy.clear();
+        this.cleanup.dispose();
+        // Obsidian rebuilds the top-level canvas record during requestSave.
+        // The committed line field is the part this operation owns.
+        if (!update || !sameData(c.data[field], update.next[field])) return;
+        attempt('refresh anchored lines', () => this.refresh(new Set()));
+        for (const peer of panes) {
+          if (peer === this) continue;
+          attempt('mirror line anchors', () => {
+            if (peer.board.view.file !== c.view.file) return;
+            const mirrored = withAnchors(peer.board, update.accepted);
+            if (!mirrored) return;
+            peer.board.data = mirrored.next;
+            peer.refresh(new Set());
+          });
+        }
+      },
+    });
+  }
+
   private apply(file: unknown, before?: CanvasLine, after?: CanvasLine) {
     const c = this.board;
     if (!file || c.view.file !== file || c.readonly) return false;
@@ -180,6 +260,8 @@ export class LineStore {
     return true;
   }
   destroy() {
+    this.cleanup.dispose();
+    this.legacy.clear();
     panes.delete(this);
     this.stop();
   }

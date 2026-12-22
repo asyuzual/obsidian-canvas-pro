@@ -1,4 +1,4 @@
-import type {Point} from './text-anchor';
+import type {Point, TextAnchor} from './text-anchor';
 import type {InkBounds} from './ink-boundary';
 
 export type End = 'none' | 'arrow' | 'triangle' | 'dot' | 'bar';
@@ -17,6 +17,12 @@ export interface Anchor {
   u: number;
   v: number;
 }
+export interface LineTextAnchor {
+  node: string;
+  start: TextAnchor;
+  // A single phrase describes an underline. An arrow has two independent ends.
+  end?: TextAnchor;
+}
 export interface CanvasLine extends LineStyle {
   id: string;
   points: Point[];
@@ -25,6 +31,7 @@ export interface CanvasLine extends LineStyle {
   sketchSeed?: number;
   from?: Anchor;
   to?: Anchor;
+  textAnchor?: LineTextAnchor | null;
   // Bézier handles are relative to their endpoint, so moving the endpoint
   // doesn't change a user-defined tangent.
   tail?: Point;
@@ -114,6 +121,16 @@ export function resolveLine(
   };
   const a = offset(line.from, line.points[0]);
   const b = offset(line.to, line.points[last]);
+  return shiftEndpoints(line, a, b);
+}
+
+/** Distribute endpoint motion over the bends without changing the stroke. */
+export function shiftEndpoints(
+  line: CanvasLine,
+  a: Point,
+  b: Point,
+): CanvasLine {
+  const last = line.points.length - 1;
   const points = line.points.map((p, i) =>
     add(p, add(mul(a, 1 - i / last), mul(b, i / last))),
   );
@@ -124,6 +141,7 @@ export function translated(line: CanvasLine, by: Point): CanvasLine {
   const moved = {...line, points: line.points.map(p => add(p, by))};
   delete moved.from;
   delete moved.to;
+  delete moved.textAnchor;
   return moved;
 }
 

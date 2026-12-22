@@ -4,7 +4,7 @@ import {CardTextLayout, TextLookup} from './text-anchor';
 import type {Point} from './text-anchor';
 
 /** Text ranges live in the preview document or the editor iframe. Both are
- * mapped into the scrolling SVG group's card-local coordinate system. */
+ * mapped into the drawing SVG, either card-local or board-wide. */
 export class CardInkText {
   private readonly win: Window;
   private readonly lookup = new TextLookup();
@@ -19,9 +19,9 @@ export class CardInkText {
 
   constructor(
     private readonly node: HTMLElement,
-    private readonly group: SVGGElement,
+    private readonly group: SVGGraphicsElement,
     private readonly changed: () => void,
-    private readonly scrolled: (x: number, y: number) => void,
+    private readonly scrolled?: (x: number, y: number) => void,
     private readonly previewOnly = false,
   ) {
     const win = node.ownerDocument.defaultView!;
@@ -31,6 +31,7 @@ export class CardInkText {
         if (
           records.some(
             r =>
+              (r.attributeName !== 'style' || r.target === node) &&
               !this.group.ownerSVGElement?.contains(r.target) &&
               !(r.target as Element).closest?.(
                 '.canvas-lod-ink-overflow, .canvas-lod-ink-card, .canvas-lod-margin-marks',
@@ -45,7 +46,7 @@ export class CardInkText {
         childList: true,
         characterData: true,
         attributes: true,
-        attributeFilter: ['class'],
+        attributeFilter: scrolled ? ['class'] : ['class', 'style'],
       });
       this.inner = new win.MutationObserver(records => {
         if (
@@ -65,7 +66,7 @@ export class CardInkText {
       const listeners = new win.AbortController();
       this.cleanup.add(() => listeners.abort());
       const options = {capture: true, signal: listeners.signal};
-      node.addEventListener('scroll', this.syncScroll, options);
+      node.addEventListener('scroll', this.onScroll, options);
       node.addEventListener('load', this.schedule, options);
       node.ownerDocument.fonts?.addEventListener('loadingdone', this.schedule, {
         signal: listeners.signal,
@@ -83,7 +84,11 @@ export class CardInkText {
     return !this.node.classList.contains('is-editing') && !!this.root;
   }
 
-  private readonly schedule = () => {
+  get atOrigin() {
+    return !this.scroller?.scrollTop && !this.scroller?.scrollLeft;
+  }
+
+  readonly schedule = () => {
     if (!this.pending)
       this.pending = this.win.requestAnimationFrame(() => {
         this.pending = 0;
@@ -92,7 +97,14 @@ export class CardInkText {
       });
   };
 
+  private readonly onScroll = () => {
+    // Card ink scrolls as a group. Board vectors share one SVG across cards.
+    if (this.scrolled) this.syncScroll();
+    else this.schedule();
+  };
+
   private readonly syncScroll = () => {
+    if (!this.scrolled) return;
     const {scrollLeft = 0, scrollTop = 0} = this.scroller ?? {};
     const transform = `translate(${-scrollLeft},${-scrollTop})`;
     if (this.group.getAttribute('transform') !== transform) {
@@ -103,7 +115,7 @@ export class CardInkText {
 
   private detachEditor() {
     this.inner.disconnect();
-    this.doc?.removeEventListener('scroll', this.syncScroll, true);
+    this.doc?.removeEventListener('scroll', this.onScroll, true);
     this.doc?.fonts?.removeEventListener('loadingdone', this.schedule);
   }
 
@@ -119,7 +131,7 @@ export class CardInkText {
     if (this.doc !== doc) {
       this.detachEditor();
       this.doc = doc;
-      doc?.addEventListener('scroll', this.syncScroll, true);
+      doc?.addEventListener('scroll', this.onScroll, true);
       doc?.fonts?.addEventListener('loadingdone', this.schedule);
       if (doc)
         this.inner.observe(doc, {

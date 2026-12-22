@@ -2,7 +2,7 @@ import {installDrawingToolbar} from './line-toolbar';
 import {CanvasLines, supportsLines} from './canvas-lines';
 import {embedControls, refreshCardEmbeds} from './card-embed';
 import {installCloneGuard} from './card-links';
-import {Notice, type App, type FileView, type View} from 'obsidian';
+import {Notice, Platform, type App, type FileView, type View} from 'obsidian';
 import {CanvasDrawings, supportsDrawing} from './canvas-drawing';
 import {CanvasInk, supportsInk} from './canvas-ink';
 import {InitialCards, onCanvasImport, watchMarginNotes} from './canvas-import';
@@ -22,6 +22,7 @@ import {clearHighlightJoins, syncHighlightJoins} from './highlight-joins';
 import {isNativeCanvas, keepNativeContent} from './native-zoom';
 import {installNested} from './nested-canvas';
 import type {NestedNavigation} from './nested-navigation';
+import {installPinchZoom} from './pinch-zoom';
 import {CardEditors} from './card-editors';
 import {CardTypography} from './reading-size';
 import {installRecall} from './recall';
@@ -132,9 +133,18 @@ export class CanvasSession extends Features {
       this.typography = new CardTypography(layer);
       return this.typography;
     });
+    let pinch: ReturnType<typeof installPinchZoom>;
+    if (Platform.isMacOS && Platform.isDesktop && host.wrapper) {
+      const wrapper = host.wrapper;
+      this.mount(label('触控板缩放', 'Pinch zoom'), () => {
+        pinch = installPinchZoom(canvas, wrapper);
+        return pinch;
+      });
+    }
     this.mount(label('卡片编辑器', 'Card editors'), () => {
       if (!layer) return null;
       return new CardEditors(layer, {
+        pinch: ({root, frame}) => pinch?.attach(root, frame),
         typography: ({node, root}) => this.typography?.attach(node, root),
         diagrams: ({root}) => installCodePreview(root, true),
         caret: ({root}) => watchCardCaret(layer, root),

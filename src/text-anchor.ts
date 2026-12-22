@@ -540,6 +540,16 @@ export class CardTextLayout {
     return this.anchorFor(found);
   }
 
+  /** The endpoint may sit in the margin beside a word. Require one
+   * contiguous span on the same row, not just the nearest paragraph. */
+  captureEndpoint([x, y]: Point): TextAnchor | undefined {
+    const near = ([left, top, width, height]: Box) =>
+      y >= top && y <= top + height && x >= left - 16 && x <= left + width + 16;
+    const anchor = this.anchorFor(this.markedOffsets(near, near));
+    if (anchor?.rows === 1) return anchor;
+    return;
+  }
+
   captureUnderline(points: Point[]): TextAnchor | undefined {
     const bounds = underlineBox(points);
     if (!bounds) return;

@@ -11,6 +11,7 @@ import {label} from './language';
 import {sameData} from './json-data';
 import {dragLine, type LineDrag} from './line-edit';
 import {newSketchSeed} from './line-stroke';
+import {LineText} from './line-text';
 import {LinePins} from './line-pins';
 import {LineScene} from './line-scene';
 import {LineStore, validLine} from './line-store';
@@ -81,6 +82,7 @@ export class CanvasLines {
   private readonly host: HTMLElement;
   private readonly win: Window & typeof globalThis;
   private readonly pins: LinePins;
+  private readonly text: LineText;
   onSelection?: (state?: LineSelection) => void;
   private readonly byId = new Map<string, CanvasLine>();
   private readonly styles: Record<LineTool, LineStyle> = {
@@ -120,6 +122,13 @@ export class CanvasLines {
         ids => this.repaint(ids),
       );
       this.cleanup.add(() => this.pins.destroy());
+      this.text = new LineText(
+        board,
+        this.scene.root,
+        ids => this.repaint(ids),
+        (line, anchor) => this.store.remember(line, anchor),
+      );
+      this.cleanup.add(() => this.text.destroy());
       const abort = new this.win.AbortController();
       const capture = {capture: true, signal: abort.signal};
       this.cleanup.add(() => abort.abort());
@@ -202,15 +211,24 @@ export class CanvasLines {
     return this.selected ? this.byId.get(this.selected) : undefined;
   }
   private resolve(line: CanvasLine) {
-    return resolveLine(line, id => this.card(id)?.getBBox?.());
+    const points = this.text.contours(line.id)?.[0];
+    return points
+      ? {...line, points}
+      : resolveLine(line, id => this.card(id)?.getBBox?.());
   }
   private card(id: string) {
     return this.board.nodes.get(id) as
       (Card & {getData(): Record<string, unknown>}) | undefined;
   }
   private paint(line: CanvasLine) {
+    const contours = this.text.contours(line.id);
+    if (contours?.length === 0) {
+      if (line.id === this.selected) this.exit();
+      this.scene.remove(line.id);
+      return;
+    }
     const shape = this.resolve(line);
-    this.scene.paint(shape);
+    this.scene.paint(shape, contours);
     if (line.id === this.selected) this.scene.handles(shape);
   }
   private repaint(ids: ReadonlySet<string>) {
@@ -225,6 +243,12 @@ export class CanvasLines {
     if (file !== this.file) {
       this.exit();
       this.file = file;
+      this.text.destroy();
+      this.byId.forEach(line => {
+        this.pins.update(line);
+        this.scene.remove(line.id);
+      });
+      this.byId.clear();
       cards = undefined;
     }
     if (
@@ -238,7 +262,10 @@ export class CanvasLines {
       const before = this.byId.get(line.id);
       if (before === line) continue;
       this.pins.update(before, line);
-      if (!sameData(before, line)) dirty.add(line.id);
+      if (!sameData(before, line)) {
+        attempt('line annotation', () => this.text.update(before, line));
+        dirty.add(line.id);
+      }
       this.byId.set(line.id, line);
     }
     // readLines guarantees unique IDs. After the upserts, all current
@@ -248,10 +275,12 @@ export class CanvasLines {
       for (const [id, line] of this.byId) {
         if (ids.has(id)) continue;
         this.pins.update(line);
+        this.text.update(line);
         this.scene.remove(id);
         this.byId.delete(id);
       }
     }
+    attempt('refresh line annotations', () => this.text.sync(cards));
     this.pins.sync(cards, dirty);
     this.repaint(dirty);
     // A background update owns the line data, never the keyboard focus.
@@ -364,6 +393,7 @@ export class CanvasLines {
       sameData(before, after)
     )
       return;
+    if (after) after = this.text.prepare(before, after);
     if (!attempt('save line', () => this.store.commit(before, after))) {
       if (before) this.paint(before);
       else if (after) this.scene.remove(after.id);
@@ -376,13 +406,14 @@ export class CanvasLines {
       this.refresh();
       return;
     }
+    attempt('update line text', () => this.text.update(before, after));
     if (before && !after) {
       this.byId.delete(before.id);
       this.scene.remove(before.id);
     }
     if (after) {
       this.byId.set(after.id, after);
-      this.scene.paint(this.resolve(after));
+      this.paint(after);
       const type =
         after.start === 'none' && after.end === 'none' ? 'line' : 'arrow';
       this.styles[type] = styleOf(after);
@@ -397,6 +428,7 @@ export class CanvasLines {
     const offset = 24 / this.scene.scale;
     const copy = translated(this.resolve(line), [offset, offset]);
     copy.id = crypto.randomUUID();
+    copy.textAnchor = null;
     this.save(undefined, copy);
   }
   private consume(e: Event) {
